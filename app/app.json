@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "경험서재",
+    "slug": "gyeongheom-seojae",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.baebae.gyeongheomseojae"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#F6F1E8",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.baebae.gyeongheomseojae"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-web-browser",
+      "expo-font"
+    ],
+    "scheme": "gyeongheom",
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

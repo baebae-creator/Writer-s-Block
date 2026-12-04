@@ -1,0 +1,65 @@
+import {
+  NotoSansKR_400Regular,
+  NotoSansKR_500Medium,
+  NotoSansKR_700Bold,
+} from '@expo-google-fonts/noto-sans-kr';
+import { NotoSerifKR_400Regular, NotoSerifKR_700Bold } from '@expo-google-fonts/noto-serif-kr';
+import { useFonts } from 'expo-font';
+import { SplashScreen, Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect } from 'react';
+import { AuthProvider, useAuth } from '../lib/auth';
+import { colors, fonts } from '../lib/theme';
+
+SplashScreen.preventAutoHideAsync();
+
+function RootStack() {
+  const { session, loading } = useAuth();
+  const [fontsLoaded] = useFonts({
+    NotoSerifKR_400Regular,
+    NotoSerifKR_700Bold,
+    NotoSansKR_400Regular,
+    NotoSansKR_500Medium,
+    NotoSansKR_700Bold,
+  });
+  const ready = fontsLoaded && !loading;
+
+  useEffect(() => {
+    if (ready) SplashScreen.hideAsync();
+  }, [ready]);
+
+  if (!ready) return null;
+
+  return (
+    <Stack
+      screenOptions={{
+        headerStyle: { backgroundColor: colors.paper },
+        headerTintColor: colors.ink,
+        headerTitleStyle: { fontFamily: fonts.sansMedium },
+        headerShadowVisible: false,
+        contentStyle: { backgroundColor: colors.paper },
+        headerBackButtonDisplayMode: 'minimal',
+      }}
+    >
+      {/* 로그인한 사람만 들어갈 수 있는 화면 */}
+      <Stack.Protected guard={!!session}>
+        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="book/[id]/index" options={{ title: '책 만들기' }} />
+        <Stack.Screen name="book/[id]/style" options={{ title: '문체 정하기' }} />
+      </Stack.Protected>
+      {/* 로그인하지 않은 사람만 보는 화면 */}
+      <Stack.Protected guard={!session}>
+        <Stack.Screen name="sign-in" options={{ headerShown: false }} />
+      </Stack.Protected>
+    </Stack>
+  );
+}
+
+export default function RootLayout() {
+  return (
+    <AuthProvider>
+      <StatusBar style="dark" />
+      <RootStack />
+    </AuthProvider>
+  );
+}
