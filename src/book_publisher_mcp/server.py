@@ -25,7 +25,7 @@ try:  # mcp 2.x
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server  # type: ignore
 
-from . import analysis, cover, library, publishing, screenplay, store, storyboard, voice
+from . import analysis, cover, library, publishing, screenplay, store, storyboard, style_library, voice
 from .genres import GENRES, all_interview_questions, book_types_overview, genre_or_raise, target_range
 
 INSTRUCTIONS = """이 서버는 사용자의 실제 경험으로 책을 만들어 출간·홍보까지 돕는다.
@@ -40,6 +40,9 @@ INSTRUCTIONS = """이 서버는 사용자의 실제 경험으로 책을 만들�
 - 검토 때 check_voice로 저자 문체에서 벗어난 문장과 'AI 같은 표현'을 찾아 저자가 직접 고치게 한다.
 인터뷰 질문은 한 번에 2~3개만 대화하듯 묻는다. 사용자의 실제 말투와 표현을 원고에 살린다.
 사실·숫자·인용은 지어내지 않는다. 모를 때는 사용자에게 묻는다. 항상 get_project_status로 다음 단계를 안내한다.
+문체 라이브러리: browse_style_refs로 장르별 참고 작가(국내 50 + 해외 50) 기법을 보고, save_style_prompt로 장르별 내 문체 프롬프트를 만들고,
+set_project_style로 책에 적용한다. 참고 작가는 기법만 빌리고 이름으로 흉내 내지 않는다.
+AI가 만든 결과물은 record_generation으로 남기고, 저자가 채택·수정·거절하면 update_generation_outcome으로 기록한다(데이터로 쌓인다).
 다른 사람의 책은 browse_library / get_library_book으로 보여 주고, 리뷰는 review_library_book으로 남긴다."""
 
 mcp = _Server("book-publisher", instructions=INSTRUCTIONS)
@@ -417,6 +420,7 @@ def get_writing_brief(project_id: str, chapter_no: int, mode: str | None = None)
         "previous_chapter_ending": prev[-800:] if prev else None,
         "next_chapter_plan": chs[chapter_no] if chapter_no < len(chs) else None,
         "genre_style": g["style"],
+        "style": style_library.brief_section(p),
         "format_rules": ["'## 소제목', '> 인용', '***' 장면 전환을 쓸 수 있다.",
                          "시집은 시마다 '### 시 제목'으로 시작한다.", "그림책은 장면 사이를 '---'로 구분한다.",
                          "시나리오는 'S#1. 장소 / 시간', '인물: 대사', 'NA: 내레이션', 괄호 지문을 쓴다."],
@@ -707,6 +711,100 @@ def create_marketing_kit(project_id: str, launch_date: str | None = None) -> dic
 # =========================================================================== 9-2. 콘티·영상
 
 ASPECTS = {"16:9": "가로(유튜브·영화)", "9:16": "세로(쇼츠·릴스·틱톡)", "1:1": "정사각", "4:5": "인스타 피드"}
+
+
+# ---------------------------------------------------------------- 문체 라이브러리
+_REGION = {"국내": "domestic", "해외": "foreign", "domestic": "domestic", "foreign": "foreign"}
+
+
+@mcp.tool()
+def browse_style_refs(genre: str | None = None, region: str | None = None, query: str | None = None,
+                      copyright: str | None = None, limit: int = 20, offset: int = 0, refresh: bool = False) -> dict:
+    """장르별 참고 작가 문체 카드를 본다(장르마다 국내 50 + 해외 50, 100점 기준 순위).
+    genre: essay/novel/poetry/philosophy/memoir/practical/travel/screenplay/children
+    region: 국내 / 해외, copyright: public_domain / copyrighted, query: 작가 이름·기법 태그 검색.
+    카드는 원문 없이 기법 태그와 설명만 담는다."""
+    if genre:
+        genre_or_raise(genre)
+    if region and region not in _REGION:
+        raise ValueError("region: 국내 / 해외")
+    return style_library.browse(genre, _REGION.get(region) if region else None, query, copyright, limit, offset, refresh)
+
+
+@mcp.tool()
+def list_style_prompts(genre: str | None = None) -> dict:
+    """장르별 문체 프롬프트 목록: 시스템 기본 프롬프트 + 내가 만든 프롬프트(최신 버전)."""
+    if genre:
+        genre_or_raise(genre)
+    return style_library.list_prompts(genre)
+
+
+@mcp.tool()
+def save_style_prompt(genre: str, title: str, prompt: str, reference_authors: list[str] | None = None) -> dict:
+    """장르별 내 문체 프롬프트를 저장한다. 같은 장르·제목으로 다시 저장하면 버전이 올라간다.
+    reference_authors: 기법을 빌릴 참고 작가 이름 또는 카드 id(최대 5명). 이름 모방이 아니라 기법만 쓴다."""
+    genre_or_raise(genre)
+    found, missing = style_library.resolve(genre, (reference_authors or [])[:5])
+    rec = style_library.save_prompt(genre, title, prompt, [r["id"] for r in found])
+    return {"saved": rec, "references": [style_library._card(r) for r in found],
+            **({"not_found": missing} if missing else {})}
+
+
+@mcp.tool()
+def set_project_style(project_id: str, prompt_id: str | None = None, reference_authors: list[str] | None = None) -> dict:
+    """책에 문체 프롬프트와 참고 기법을 적용한다. 이후 get_writing_brief의 style 항목에 들어간다.
+    prompt_id를 비우면 장르 기본 프롬프트. reference_authors는 최대 5명(비우면 프롬프트에 저장된 참고 작가)."""
+    p = store.load(project_id)
+    pr = style_library.get_prompt(prompt_id, p["genre"])
+    names = reference_authors if reference_authors is not None else pr.get("style_ref_ids", [])
+    found, missing = style_library.resolve(p["genre"], (names or [])[:5])
+    p["style"] = {"prompt_id": pr["id"], "refs": [style_library._card(r) for r in found], "updated": store.now()}
+    store.save(p)
+    res = {"project_id": project_id, "style": style_library.brief_section(p)}
+    other = [r["author_name"] for r in found if r["genre"] != p["genre"]]
+    if other:
+        res["note"] = f"다른 장르 카드도 포함됨: {', '.join(other)} (기법만 빌리므로 사용 가능)"
+    if missing:
+        res["not_found"] = missing
+    return res
+
+
+@mcp.tool()
+def record_generation(project_id: str, mode: str, output_text: str, input_text: str | None = None,
+                      chapter_no: int | None = None, model: str | None = None,
+                      share_for_improvement: bool = False) -> dict:
+    """AI가 만든 결과물(코치 질문, 이어쓰기 제안, 수정안, 초안, 인터뷰 질문, 소재 카드)을 기록한다.
+    mode: coach / continue / polish / draft / interview / material
+    어떤 문체 프롬프트·참고 기법으로 만들었는지 함께 저장된다. 반환된 id로 update_generation_outcome을 호출한다.
+    share_for_improvement: 저자가 서비스 개선용 집계에 동의했을 때만 True."""
+    p = store.load(project_id)
+    rec = style_library.record(p, mode, output_text, input_text, chapter_no, model, share_for_improvement)
+    return {"generation_id": rec["id"], "style_prompt_id": rec["style_prompt_id"],
+            "next": "저자가 채택·수정·거절하면 update_generation_outcome(generation_id, outcome, final_text)"}
+
+
+@mcp.tool()
+def update_generation_outcome(generation_id: str, outcome: str, final_text: str | None = None,
+                              rating: int | None = None, share_for_improvement: bool | None = None) -> dict:
+    """AI 결과물에 대한 저자의 반응을 기록한다.
+    outcome: accepted(그대로 채택) / edited(고쳐서 채택) / rejected(버림)
+    final_text: 저자가 고친 최종본(edited일 때). 최종본 중 저자가 직접 쓴 몫(author_share)을 계산한다.
+    rating: 1~5"""
+    rec = style_library.update_outcome(generation_id, outcome, final_text, rating, share_for_improvement)
+    return {k: rec[k] for k in ("id", "outcome", "ai_kept", "author_share", "rating", "share_for_improvement")}
+
+
+@mcp.tool()
+def list_generations(project_id: str | None = None, limit: int = 20) -> list[dict]:
+    """쌓인 AI 결과물 기록을 최신순으로 본다(project_id를 비우면 전체)."""
+    return style_library.list_generations(project_id, max(1, min(limit, 100)))
+
+
+@mcp.tool()
+def style_prompt_stats(genre: str | None = None, only_shared: bool = False) -> dict:
+    """문체 프롬프트별 성과(채택률, 저자 몫, 평점). 어떤 프롬프트가 저자 문체를 잘 돕는지 데이터로 비교한다.
+    only_shared=True면 개선용 집계에 동의한 기록만."""
+    return style_library.stats(genre, only_shared)
 
 
 def _board(p: dict) -> dict:
