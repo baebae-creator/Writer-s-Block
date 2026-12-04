@@ -1,0 +1,16 @@
+# Render 블루프린트: 대시보드에서 New → Blueprint → 이 저장소 선택하면 자동 설정
+services:
+  - type: web
+    name: book-publisher-mcp
+    runtime: docker
+    plan: starter            # 영구 디스크는 유료 인스턴스에서만 가능
+    healthCheckPath: /health
+    envVars:
+      - key: BOOK_MCP_HOME
+        value: /data
+      - key: PUBLIC_BASE_URL   # 배포 후 https://<서비스명>.onrender.com 입력
+        sync: false
+    disk:
+      name: book-data
+      mountPath: /data
+      sizeGB: 1
