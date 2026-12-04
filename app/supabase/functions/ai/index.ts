@@ -1,0 +1,228 @@
+// 경험서재 AI 라우터 (Supabase Edge Function, Deno)
+//
+// 하는 일
+// 1) 로그인한 사용자 권한으로 책·인터뷰·문체 설정을 읽는다(RLS 그대로 적용).
+// 2) 작업 종류(mode)에 맞는 모델로 보낸다: 가벼운 일(인터뷰 꼬리 질문)은 저렴한 모델, 글 다듬기는 상위 모델.
+// 3) API 키가 없거나, 하루 한도를 넘었거나, 모델이 실패하면 규칙 기반으로 대신 답한다(서비스가 멈추지 않게).
+// 4) AI가 만든 결과는 모두 ai_generations에 기록한다.
+//
+// 비밀값(Supabase 대시보드 → Edge Functions → Secrets)
+//   ANTHROPIC_API_KEY     없으면 AI 없이 규칙 기반으로만 동작
+//   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문)
+//   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기)
+//   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60
+// 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
+import { stagesFor, type Question } from './interviewBank.ts';
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+type Mode = 'interview' | 'coach' | 'continue' | 'polish';
+type Body = { mode: Mode; book_id: string; text?: string; chapter_id?: string };
+
+const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
+const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
+const DAILY_LIMIT = Number(Deno.env.get('AI_DAILY_LIMIT') ?? '60');
+const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY');
+
+const USAGE_RULES = [
+  '저자 문체가 항상 1순위다. 참고 기법은 구조·리듬 제안에만 쓴다.',
+  "참고 작가의 이름을 대며 '○○처럼' 쓰지 않는다. 작가 문장을 인용하거나 흉내 내지 않는다.",
+  '사실·숫자·실명을 지어내지 않는다. 모르면 저자에게 묻는다.',
+];
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
+
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  if (req.method !== 'POST') return json({ error: 'POST만 받습니다.' }, 405);
+
+  const auth = req.headers.get('Authorization');
+  if (!auth) return json({ error: '로그인이 필요합니다.' }, 401);
+  const db = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_ANON_KEY')!, {
+    global: { headers: { Authorization: auth } },
+  });
+  const { data: userData } = await db.auth.getUser(auth.replace('Bearer ', ''));
+  const user = userData.user;
+  if (!user) return json({ error: '로그인이 필요합니다.' }, 401);
+
+  let body: Body;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: '잘못된 요청입니다.' }, 400);
+  }
+  if (!body.book_id || !['interview', 'coach', 'continue', 'polish'].includes(body.mode)) {
+    return json({ error: 'mode와 book_id가 필요합니다.' }, 400);
+  }
+
+  // RLS 덕분에 본인 책만 읽힌다
+  const { data: book } = await db
+    .from('books')
+    .select('id,genre,title,one_liner,assist_level,voice_profile,style_prompt_id,style_ref_ids')
+    .eq('id', body.book_id)
+    .maybeSingle();
+  if (!book) return json({ error: '책을 찾을 수 없습니다.' }, 404);
+
+  const style = await loadStyle(db, book);
+
+  try {
+    if (body.mode === 'interview') return json(await interview(db, user.id, book, style));
+    return json(await writingHelp(db, user.id, book, style, body));
+  } catch (e) {
+    console.error(e);
+    return json({ error: 'AI 처리 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.' }, 500);
+  }
+});
+
+// ------------------------------------------------------------------ 문체
+type Book = {
+  id: string; genre: string; title: string; one_liner: string; assist_level: string;
+  voice_profile: { rules?: string[]; sample_sentences?: string[] } | null;
+  style_prompt_id: string | null; style_ref_ids: string[];
+};
+type Style = { promptId: string | null; instruction: string; refIds: string[] };
+
+async function loadStyle(db: SupabaseClient, book: Book): Promise<Style> {
+  let promptRow: { id: string; prompt: string } | null = null;
+  if (book.style_prompt_id) {
+    const { data } = await db.from('style_prompts').select('id,prompt').eq('id', book.style_prompt_id).maybeSingle();
+    promptRow = data;
+  }
+  if (!promptRow) {
+    const { data } = await db.from('style_prompts').select('id,prompt')
+      .eq('genre', book.genre).is('owner_id', null).eq('is_active', true).limit(1).maybeSingle();
+    promptRow = data;
+  }
+  let techniques: string[] = [];
+  if (book.style_ref_ids?.length) {
+    const { data } = await db.from('style_refs').select('technique_tags').in('id', book.style_ref_ids);
+    techniques = [...new Set((data ?? []).flatMap((r: { technique_tags: string[] }) => r.technique_tags))];
+  }
+  const voice = book.voice_profile?.rules ?? [];
+  const instruction = [
+    voice.length ? `[저자 문체 규칙]\n${voice.join('\n')}` : '',
+    promptRow ? `[문체 프롬프트]\n${promptRow.prompt}` : '',
+    techniques.length ? `[빌려 올 기법]\n${techniques.join(', ')}` : '',
+    `[규칙]\n${USAGE_RULES.join('\n')}`,
+  ].filter(Boolean).join('\n\n');
+  return { promptId: promptRow?.id ?? null, instruction, refIds: book.style_ref_ids ?? [] };
+}
+
+// ------------------------------------------------------------------ 모델 호출
+async function underLimit(db: SupabaseClient, userId: string): Promise<boolean> {
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { count } = await db.from('ai_generations').select('id', { count: 'exact', head: true })
+    .eq('user_id', userId).gte('created_at', since);
+  return (count ?? 0) < DAILY_LIMIT;
+}
+
+async function callModel(model: string, system: string, user: string, maxTokens: number): Promise<string | null> {
+  if (!ANTHROPIC_KEY) return null;
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+    body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] }),
+  });
+  if (!res.ok) {
+    console.error('model error', res.status, await res.text());
+    return null;
+  }
+  const data = await res.json();
+  const text = (data.content ?? []).filter((c: { type: string }) => c.type === 'text')
+    .map((c: { text: string }) => c.text).join('').trim();
+  return text || null;
+}
+
+async function logGeneration(db: SupabaseClient, input: {
+  userId: string; book: Book; mode: string; style: Style; prompt: string;
+  inputText: string | null; output: string; model: string; chapterId?: string;
+}): Promise<string | null> {
+  const { data, error } = await db.from('ai_generations').insert({
+    user_id: input.userId, book_id: input.book.id, chapter_id: input.chapterId ?? null,
+    genre: input.book.genre, mode: input.mode, style_prompt_id: input.style.promptId,
+    style_ref_ids: input.style.refIds, prompt_snapshot: input.prompt,
+    input_text: input.inputText, output_text: input.output, model: input.model,
+  }).select('id').single();
+  if (error) console.error('log error', error);
+  return data?.id ?? null;
+}
+
+// ------------------------------------------------------------------ 인터뷰
+// 질문 은행은 고정(무료). AI는 직전 답변에 맞춘 '꼬리 질문' 1개만 만든다(저렴한 모델).
+async function interview(db: SupabaseClient, userId: string, book: Book, style: Style) {
+  const { data: answers } = await db.from('interview_answers')
+    .select('question_id,question,answer,created_at').eq('book_id', book.id).order('created_at');
+  const done = new Set((answers ?? []).map((a) => a.question_id));
+  const stages = stagesFor(book.genre);
+  const total = stages.reduce((n, s) => n + s.questions.length, 0);
+  const answeredBank = stages.flatMap((s) => s.questions).filter((q) => done.has(q.id)).length;
+
+  const stage = stages.find((s) => s.questions.some((q) => !done.has(q.id)));
+  const next: Question[] = stage ? stage.questions.filter((q) => !done.has(q.id)).slice(0, 3) : [];
+
+  // 직전 답변이 충분히 길고, 아직 그 답에 대한 꼬리 질문이 없을 때만 AI를 부른다
+  const last = [...(answers ?? [])].reverse().find((a) => a.answer.trim().length >= 40 && !a.question_id.startsWith('f-'));
+  const followed = (answers ?? []).some((a) => last && a.question_id === `f-${last.question_id}`);
+  let followUp: { id: string; text: string; generation_id: string | null; model: string } | null = null;
+
+  if (stage && last && !followed && (await underLimit(db, userId))) {
+    const system = [
+      '너는 경험서재의 인터뷰어다. 저자가 자기 경험을 더 구체적으로 떠올리도록 돕는다.',
+      '직전 답변을 읽고 꼬리 질문을 정확히 1개만 한국어로 쓴다. 60자 이내, 존댓말, 질문 한 문장만 출력한다.',
+      '저자가 쓴 단어를 그대로 써서 묻는다. 감각(장면·소리·말투)이나 그때와 지금의 차이를 묻는다.',
+      '조언·평가·요약을 하지 않는다. 답을 대신 지어내지 않는다.',
+    ].join('\n');
+    const prompt = `책: ${book.title}\n시작한 한 줄: ${book.one_liner}\n질문: ${last.question}\n저자의 답: ${last.answer}`;
+    const text = await callModel(CHEAP, system, prompt, 200);
+    if (text) {
+      const clean = text.split('\n')[0].replace(/^["'“”\s-]+|["'“”\s]+$/g, '').slice(0, 120);
+      const generationId = await logGeneration(db, {
+        userId, book, mode: 'interview', style, prompt: system, inputText: last.answer, output: clean, model: CHEAP,
+      });
+      followUp = { id: `f-${last.question_id}`, text: clean, generation_id: generationId, model: CHEAP };
+    }
+  }
+
+  return {
+    stage: stage ? { name: stage.stage, purpose: stage.purpose } : null,
+    questions: next,
+    follow_up: followUp,
+    progress: { answered: answeredBank, total },
+    done: !stage,
+    ai: ANTHROPIC_KEY ? 'on' : 'off',
+  };
+}
+
+// ------------------------------------------------------------------ 집필 돕기 (코치·이어쓰기·다듬기)
+async function writingHelp(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const text = (body.text ?? '').trim();
+  if (!text) return { error: '저자가 쓴 글(text)이 필요합니다.' };
+  const guide: Record<string, string> = {
+    coach: '문장을 대신 쓰지 않는다. 저자의 글을 읽고 칭찬 1가지와 다음 장면을 떠올리게 하는 질문 2개만 준다.',
+    continue: '저자 글의 마지막 다음에 올 내용을 2가지 방향으로 각각 300자 이내로 제안한다. [제안 1], [제안 2]로 표시한다.',
+    polish: '맞춤법·띄어쓰기·중복만 최소로 고친다. 문장 구조·어휘·어미·순서는 바꾸지 않는다. "원문 → 수정" 목록으로만 출력한다.',
+  };
+  const fallback: Record<string, string> = {
+    coach: '좋은 출발입니다. 이 장면에서 가장 먼저 눈에 들어온 것은 무엇이었나요? 그때 누가 무슨 말을 했나요?',
+    continue: '지금은 AI 제안을 쓸 수 없습니다. 마지막 문장 다음에 "그때 들린 소리"를 한 문장 적어 보세요.',
+    polish: '지금은 AI 다듬기를 쓸 수 없습니다. 소리 내어 읽으며 걸리는 곳에 표시해 보세요.',
+  };
+  const system = `너는 저자의 글쓰기를 돕는 편집자다. 책을 대신 쓰지 않는다.\n${guide[body.mode]}\n\n${style.instruction}`;
+  const allowed = await underLimit(db, userId);
+  const out = allowed ? await callModel(PREMIUM, system, text.slice(0, 8000), 1200) : null;
+  if (!out) {
+    return { output: fallback[body.mode], generation_id: null, model: 'rule-based',
+             notice: allowed ? 'AI를 쓸 수 없어 기본 안내를 보여 줍니다.' : '오늘 AI 사용 한도를 다 썼습니다.' };
+  }
+  const generationId = await logGeneration(db, {
+    userId, book, mode: body.mode, style, prompt: system, inputText: text, output: out, model: PREMIUM,
+    chapterId: body.chapter_id,
+  });
+  return { output: out, generation_id: generationId, model: PREMIUM };
+}

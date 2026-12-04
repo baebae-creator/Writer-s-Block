@@ -46,6 +46,7 @@ function RootStack() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="book/[id]/index" options={{ title: '책 만들기' }} />
         <Stack.Screen name="book/[id]/style" options={{ title: '문체 정하기' }} />
+        <Stack.Screen name="book/[id]/interview" options={{ title: '인터뷰' }} />
       </Stack.Protected>
       {/* 로그인하지 않은 사람만 보는 화면 */}
       <Stack.Protected guard={!session}>

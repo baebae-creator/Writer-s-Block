@@ -109,7 +109,7 @@ export default function StyleScreen() {
     setBusy(true);
     try {
       await applyStyleToBook(book.id, promptId, picked.map((r) => r.id));
-      router.replace({ pathname: '/book/[id]', params: { id: book.id } });
+      router.replace({ pathname: '/book/[id]/interview', params: { id: book.id } });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -211,7 +211,7 @@ export default function StyleScreen() {
       {refs?.length === 0 ? <Text style={type.small}>찾는 작가가 없습니다.</Text> : null}
 
       <ErrorText message={error} />
-      <Button label="이 문체로 시작하기" onPress={apply} loading={busy} style={{ marginTop: space.lg }} />
+      <Button label="이 문체로 정하고 인터뷰 시작" onPress={apply} loading={busy} style={{ marginTop: space.lg }} />
     </Screen>
   );
 }

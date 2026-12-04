@@ -25,6 +25,7 @@ export default function BookHome() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [book, setBook] = useState<Book | null>(null);
   const [refs, setRefs] = useState<StyleRef[]>([]);
+  const [answered, setAnswered] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   useFocusEffect(
@@ -39,6 +40,12 @@ export default function BookHome() {
           const b = data as unknown as Book;
           setBook(b);
           setRefs(await fetchRefsByIds(b.style_ref_ids ?? []).catch(() => []));
+          const { count } = await supabase
+            .from('interview_answers')
+            .select('id', { count: 'exact', head: true })
+            .eq('book_id', b.id)
+            .not('question_id', 'like', 'f-%');
+          setAnswered(count ?? 0);
         });
     }, [id]),
   );
@@ -74,13 +81,28 @@ export default function BookHome() {
         />
       </Card>
 
-      <Text style={[type.heading, { marginTop: space.lg, marginBottom: space.sm }]}>진행 순서</Text>
-      {STEPS.map((s, i) => (
-        <Text key={s} style={[type.body, { marginBottom: space.xs }]}>
-          {i === 0 && styled ? '✓' : `${i + 1}.`} {s}
-          {i > 0 ? <Text style={type.small}>  — 다음 업데이트</Text> : null}
+      <Card>
+        <Text style={type.label}>인터뷰</Text>
+        <Text style={[type.small, { marginTop: space.xs }]}>
+          {answered ? `${answered}개 질문에 답했습니다.` : '질문에 답하며 경험을 끄집어냅니다. 한 번에 2~3개씩.'}
         </Text>
-      ))}
+        <Button
+          label={answered ? '인터뷰 이어 하기' : '인터뷰 시작'}
+          onPress={() => router.push({ pathname: '/book/[id]/interview', params: { id: book.id } })}
+          style={{ marginTop: space.md }}
+        />
+      </Card>
+
+      <Text style={[type.heading, { marginTop: space.lg, marginBottom: space.sm }]}>진행 순서</Text>
+      {STEPS.map((s, i) => {
+        const done = (i === 0 && styled) || (i === 1 && answered > 0);
+        return (
+          <Text key={s} style={[type.body, { marginBottom: space.xs }]}>
+            {done ? '✓' : `${i + 1}.`} {s}
+            {i > 1 ? <Text style={type.small}>  — 다음 업데이트</Text> : null}
+          </Text>
+        );
+      })}
     </Screen>
   );
 }
