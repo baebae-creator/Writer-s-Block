@@ -812,7 +812,7 @@ def save_storyboard(project_id: str, shots: list[dict] | None = None, characters
 @mcp.tool()
 def update_shot(project_id: str, shot_id: str, image_url: str | None = None, video_url: str | None = None,
                 audio_url: str | None = None, status: str | None = None, note: str | None = None) -> dict:
-    """이미지·영상·음성 생성 도구로 만든 결과를 컷에 기록한다. 이미지 URL은 받아 두어 콘티 PDF에 썸네일로 들어간다.
+    """이미지·영상 생성 도구로 만든 결과를 컷에 기록한다. 이미지 URL은 받아 두어 콘티 PDF에 썸네일로 들어간다.
     shot_id: 컷 id(예: S3-2) 또는 인물 레퍼런스는 'char:이름'
     status: todo / image_done / video_done / approved / redo"""
     p = store.load(project_id)

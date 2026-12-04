@@ -133,7 +133,7 @@ def export(proj: dict, board: dict, out: Path) -> dict:
                   + (f"\n  - 자막: {s['subtitle']}" if s["subtitle"] else "") + (f"\n  - 내레이션: {s['narration']}" if s["narration"] else ""))
     md += ["", "## 영상 만들기 순서",
            "1. 인물 레퍼런스 이미지 → 2. 컷별 이미지(image_prompt) → 3. 이미지로 컷 영상(video_prompt)",
-           "4. 대사·내레이션 음성(ElevenLabs 등) → 5. 음악(Suno 등) → 6. 편집·자막 → 7. 게시(Metricool)",
+           "4. 음악(Suno 등) → 5. 편집·자막 → 6. 게시(Metricool)",
            "만든 결과는 update_shot으로 컷마다 기록하면 진행 상황이 콘티에 남는다."]
     (out / "storyboard.md").write_text("\n".join(md), encoding="utf-8")
     _pdf(proj, board, out / "storyboard.pdf")
