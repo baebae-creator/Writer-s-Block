@@ -30,3 +30,9 @@
   국내 작가가 교과서 점수에서 유리하기 때문에 한 줄로 세우면 해외 작가가 밀린다.
 - `score_status`: 'estimated'(1차 추정) → 출처를 `evidence`에 넣으면 'verified'.
 - 점수를 바꾸면 `select private.rerank_style_refs();`로 순위를 다시 매긴다.
+
+## 2차 확장 (2026-12-04)
+- 9개 장르 총 512명(국내 230, 해외 282). 원본 데이터는 Supabase `style_refs` 테이블.
+- 2차 추가분은 S/A/B/C/D 등급으로 점수를 매겼다(evidence.tier). S=93, A=85, B=75, C=63, D=51.
+- 모든 점수는 'estimated' 상태. 출처를 확인한 작가부터 'verified'로 바꾼다.
+- 국내 실용서·여행기·회고록은 문학적 평가를 받은 작가 자체가 적어서 50명을 억지로 채우지 않는다.
