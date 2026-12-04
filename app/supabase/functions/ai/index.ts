@@ -8,7 +8,7 @@
 //
 // 비밀값(Supabase 대시보드 → Edge Functions → Secrets)
 //   ANTHROPIC_API_KEY     없으면 AI 없이 규칙 기반으로만 동작
-//   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문)
+//   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문, 소재 카드 뽑기)
 //   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기)
 //   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60
 // 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
@@ -21,7 +21,7 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Mode = 'interview' | 'coach' | 'continue' | 'polish';
+type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish';
 type Body = { mode: Mode; book_id: string; text?: string; chapter_id?: string };
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: '잘못된 요청입니다.' }, 400);
   }
-  if (!body.book_id || !['interview', 'coach', 'continue', 'polish'].includes(body.mode)) {
+  if (!body.book_id || !['interview', 'material', 'coach', 'continue', 'polish'].includes(body.mode)) {
     return json({ error: 'mode와 book_id가 필요합니다.' }, 400);
   }
 
@@ -73,6 +73,7 @@ Deno.serve(async (req) => {
 
   try {
     if (body.mode === 'interview') return json(await interview(db, user.id, book, style));
+    if (body.mode === 'material') return json(await materials(db, user.id, book, style));
     return json(await writingHelp(db, user.id, book, style, body));
   } catch (e) {
     console.error(e);
@@ -197,6 +198,58 @@ async function interview(db: SupabaseClient, userId: string, book: Book, style: 
     done: !stage,
     ai: ANTHROPIC_KEY ? 'on' : 'off',
   };
+}
+
+// ------------------------------------------------------------------ 소재 카드
+// 인터뷰 답변을 카드(장면·인물·감정·통찰·말·사물·사실)로 나눈다. 저장은 저자가 검토한 뒤 앱에서 한다.
+const CARD_TYPES = ['scene', 'person', 'emotion', 'insight', 'quote', 'object', 'fact'];
+const STAGE_TYPE: Record<string, string> = { '1_원점': 'scene', '2_장면': 'scene', '3_감정': 'emotion', '4_의미': 'insight', '5_보편화': 'insight', '6_장르': 'insight' };
+const QUESTION_TYPE: Record<string, string> = { c4: 'fact', c6: 'object', c7: 'quote' };
+type Card = { type: string; title: string; content: string; tags: string[]; source: string };
+
+function ruleCards(book: Book, answers: { question_id: string; answer: string }[]): Card[] {
+  const stageOf: Record<string, string> = {};
+  for (const s of stagesFor(book.genre)) for (const q of s.questions) stageOf[q.id] = s.stage;
+  return answers.map((a) => {
+    const type = QUESTION_TYPE[a.question_id] ?? (a.question_id.startsWith('f-') ? 'scene' : STAGE_TYPE[stageOf[a.question_id]] ?? 'insight');
+    const first = a.answer.split(/[.!?\n]/)[0].trim();
+    return { type, title: first.slice(0, 24), content: a.answer, tags: [], source: a.question_id };
+  });
+}
+
+async function materials(db: SupabaseClient, userId: string, book: Book, style: Style) {
+  const { data } = await db.from('interview_answers').select('question_id,question,answer').eq('book_id', book.id).order('created_at');
+  const answers = (data ?? []).filter((a) => a.answer.trim().length > 0);
+  if (!answers.length) return { cards: [], generation_id: null, model: 'rule-based', notice: '먼저 인터뷰에 답해 주세요.' };
+
+  const fallback = { cards: ruleCards(book, answers), generation_id: null, model: 'rule-based' };
+  if (!(await underLimit(db, userId))) return { ...fallback, notice: '오늘 AI 사용 한도를 다 써서 답변을 그대로 카드로 만들었습니다.' };
+
+  const system = [
+    '너는 경험서재의 편집자다. 저자의 인터뷰 답변을 책의 재료인 소재 카드로 나눈다.',
+    `카드 type은 ${CARD_TYPES.join(', ')} 중 하나다. scene=구체적 장면, person=인물, emotion=감정, insight=통찰, quote=실제로 한/들은 말, object=사물·장소, fact=날짜·숫자.`,
+    'content는 저자의 문장을 최대한 그대로 옮긴다. 요약할 때도 저자가 쓴 단어를 쓴다. 없는 사실을 보태지 않는다.',
+    'quote는 원문 그대로. 한 답변에서 여러 장의 카드가 나올 수 있다. 카드는 최대 30장.',
+    '출력은 JSON 배열만: [{"type":"scene","title":"12자 이내","content":"...","tags":["..."],"source":"질문 id"}]',
+  ].join('\n');
+  const input = answers.map((a) => `[${a.question_id}] ${a.question}\n${a.answer}`).join('\n\n').slice(0, 12000);
+  const out = await callModel(CHEAP, system, input, 3000);
+  let cards: Card[] | null = null;
+  if (out) {
+    try {
+      const parsed = JSON.parse(out.slice(out.indexOf('['), out.lastIndexOf(']') + 1));
+      cards = (parsed as Card[]).filter((c) => CARD_TYPES.includes(c.type) && c.content?.trim())
+        .slice(0, 30).map((c) => ({ type: c.type, title: String(c.title ?? '').slice(0, 30), content: String(c.content),
+          tags: Array.isArray(c.tags) ? c.tags.slice(0, 5).map(String) : [], source: String(c.source ?? '') }));
+    } catch {
+      cards = null;
+    }
+  }
+  if (!cards?.length) return { ...fallback, notice: ANTHROPIC_KEY ? 'AI 응답을 읽지 못해 답변을 그대로 카드로 만들었습니다.' : undefined };
+  const generationId = await logGeneration(db, {
+    userId, book, mode: 'material', style, prompt: system, inputText: input, output: JSON.stringify(cards), model: CHEAP,
+  });
+  return { cards, generation_id: generationId, model: CHEAP };
 }
 
 // ------------------------------------------------------------------ 집필 돕기 (코치·이어쓰기·다듬기)

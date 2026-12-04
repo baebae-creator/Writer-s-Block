@@ -181,11 +181,12 @@ export async function logGeneration(input: {
 }
 
 /** 최종본 중 AI 출력과 겹치는 비율(문장 단위 근사). 출판 MCP의 retention과 같은 생각. */
+export const splitSentences = (t: string) =>
+  t.split(/(?<=[.!?。])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
+
 export function aiKeptRatio(aiText: string, finalText: string): number {
-  const split = (t: string) =>
-    t.split(/(?<=[.!?。]|다\.|요\.)\s+|\n+/).map((s) => s.trim()).filter(Boolean);
-  const ai = new Set(split(aiText));
-  const fin = split(finalText);
+  const ai = new Set(splitSentences(aiText));
+  const fin = splitSentences(finalText);
   const total = fin.reduce((n, s) => n + s.length, 0);
   if (!total) return 0;
   const kept = fin.filter((s) => ai.has(s)).reduce((n, s) => n + s.length, 0);

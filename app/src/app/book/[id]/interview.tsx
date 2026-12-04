@@ -99,7 +99,11 @@ export default function Interview() {
             당신이 한 말들이 책의 재료가 됩니다. 다음 단계에서 이 답들을 장면·인물·대사 같은 소재 카드로 나눕니다.
           </Text>
         </Card>
-        <Button label="책으로 돌아가기" onPress={() => router.back()} />
+        <Button
+          label="소재 카드 만들기"
+          onPress={() => router.replace({ pathname: '/book/[id]/materials', params: { id } })}
+        />
+        <Button variant="secondary" label="책으로 돌아가기" onPress={() => router.back()} style={{ marginTop: space.md }} />
       </Screen>
     );
   }

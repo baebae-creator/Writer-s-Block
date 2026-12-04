@@ -1,4 +1,5 @@
 // AI 라우터(Edge Function 'ai') 호출. 모델 선택·한도·기록은 서버가 한다.
+import type { MaterialType } from './genreData';
 import type { Question } from './interviewBank';
 import { supabase } from './supabase';
 
@@ -25,3 +26,11 @@ export const nextInterviewStep = (bookId: string) =>
 
 export const writingHelp = (bookId: string, mode: 'coach' | 'continue' | 'polish', text: string, chapterId?: string) =>
   call<WritingHelp>({ mode, book_id: bookId, text, chapter_id: chapterId });
+
+export type DraftCard = { type: MaterialType; title: string; content: string; tags: string[]; source: string };
+
+export const extractMaterials = (bookId: string) =>
+  call<{ cards: DraftCard[]; generation_id: string | null; model: string; notice?: string }>({
+    mode: 'material',
+    book_id: bookId,
+  });
