@@ -13,6 +13,7 @@ type Book = {
   genre: string;
   one_liner: string;
   logline: string;
+  status: string;
   style_ref_ids: string[];
   style_prompts: { title: string; owner_id: string | null } | null;
 };
@@ -32,7 +33,7 @@ export default function BookHome() {
       (async () => {
         const { data, error: e } = await supabase
           .from('books')
-          .select('id,title,genre,one_liner,logline,style_ref_ids,style_prompts(title,owner_id)')
+          .select('id,title,genre,one_liner,logline,status,style_ref_ids,style_prompts(title,owner_id)')
           .eq('id', id)
           .single();
         if (e || !data) return setError(e?.message ?? '책을 찾을 수 없습니다.');
@@ -131,7 +132,21 @@ export default function BookHome() {
         </Pressable>
       ))}
       {!chapters.length ? <Button label="목차 짜기" onPress={() => go('/book/[id]/outline')} /> : null}
-      <Text style={[type.small, { marginTop: space.lg }]}>표지 · 완성 · 서재 공개 — 다음 업데이트</Text>
+
+      <Text style={[type.heading, { marginTop: space.lg, marginBottom: space.sm }]}>마무리</Text>
+      <Button
+        variant="secondary"
+        label="표지 만들기"
+        onPress={() => go('/book/[id]/cover')}
+        disabled={!written}
+      />
+      <Button
+        label={book.status === 'published' ? '공개 상태 보기' : '완성 · 서재에 공개'}
+        onPress={() => go('/book/[id]/publish')}
+        disabled={!written}
+        style={{ marginTop: space.md }}
+      />
+      {!written ? <Text style={[type.small, { marginTop: space.sm }]}>한 장 이상 쓰면 열립니다.</Text> : null}
     </Screen>
   );
 }

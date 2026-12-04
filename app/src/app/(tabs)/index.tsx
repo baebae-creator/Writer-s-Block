@@ -1,7 +1,9 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
+import { BookCover } from '../../components/BookCover';
 import { Card, ErrorText, Loading, Screen, Title } from '../../components/ui';
+import type { CoverStyle } from '../../lib/genreData';
 import { genreName } from '../../lib/genres';
 import { supabase } from '../../lib/supabase';
 import { space, type } from '../../lib/theme';
@@ -16,6 +18,9 @@ type LibraryBook = {
   author_share: number;
   rating: number;
   review_count: number;
+  cover_style: CoverStyle;
+  cover_primary: string;
+  cover_secondary: string;
 };
 
 export default function Library() {
@@ -26,7 +31,7 @@ export default function Library() {
     useCallback(() => {
       supabase
         .from('library_books')
-        .select('id,title,subtitle,genre,logline,author_name,author_share,rating,review_count')
+        .select('id,title,subtitle,genre,logline,author_name,author_share,rating,review_count,cover_style,cover_primary,cover_secondary')
         .order('published_at', { ascending: false })
         .limit(30)
         .then(({ data, error: e }) => {
@@ -50,18 +55,35 @@ export default function Library() {
         </Card>
       ) : null}
       {books?.map((b) => (
-        <Card key={b.id}>
-          <Text style={type.small}>
-            {genreName(b.genre)} · {b.author_name}
-          </Text>
-          <Text style={[type.heading, { marginTop: space.xs }]}>{b.title}</Text>
-          {b.logline ? <Text style={[type.body, { marginTop: space.xs }]}>{b.logline}</Text> : null}
-          <View style={{ flexDirection: 'row', marginTop: space.sm }}>
-            <Text style={type.small}>
-              저자가 쓴 문장 {Math.round(b.author_share * 100)}% · 별점 {b.rating} ({b.review_count})
-            </Text>
-          </View>
-        </Card>
+        <Pressable
+          key={b.id}
+          accessibilityRole="link"
+          onPress={() => router.push({ pathname: '/library/[id]', params: { id: b.id } })}
+        >
+          <Card style={{ flexDirection: 'row' }}>
+            <BookCover
+              title={b.title}
+              style={b.cover_style}
+              primary={b.cover_primary}
+              secondary={b.cover_secondary}
+              width={72}
+            />
+            <View style={{ flex: 1, marginLeft: space.md }}>
+              <Text style={type.small}>
+                {genreName(b.genre)} · {b.author_name}
+              </Text>
+              <Text style={[type.heading, { marginTop: space.xs }]}>{b.title}</Text>
+              {b.logline ? (
+                <Text style={[type.small, { marginTop: space.xs }]} numberOfLines={2}>
+                  {b.logline}
+                </Text>
+              ) : null}
+              <Text style={[type.small, { marginTop: space.xs }]}>
+                ★ {b.rating} ({b.review_count}) · 저자 문장 {Math.round(Number(b.author_share) * 100)}%
+              </Text>
+            </View>
+          </Card>
+        </Pressable>
       ))}
     </Screen>
   );

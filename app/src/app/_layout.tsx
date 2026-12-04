@@ -50,6 +50,10 @@ function RootStack() {
         <Stack.Screen name="book/[id]/materials" options={{ title: '소재 카드' }} />
         <Stack.Screen name="book/[id]/outline" options={{ title: '목차' }} />
         <Stack.Screen name="book/[id]/write/[no]" options={{ title: '쓰기' }} />
+        <Stack.Screen name="book/[id]/cover" options={{ title: '표지' }} />
+        <Stack.Screen name="book/[id]/publish" options={{ title: '완성 · 공개' }} />
+        <Stack.Screen name="library/[id]" options={{ title: '' }} />
+        <Stack.Screen name="read/[id]/[no]" options={{ title: '' }} />
       </Stack.Protected>
       {/* 로그인하지 않은 사람만 보는 화면 */}
       <Stack.Protected guard={!session}>

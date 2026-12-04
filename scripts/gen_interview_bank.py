@@ -29,18 +29,24 @@ for out in [ROOT / "app/src/lib/interviewBank.ts", ROOT / "app/supabase/function
 
 # ---- 앱 전용: 장르별 목차 구조·장 단위 (원본 genres.py)
 from book_publisher_mcp.server import MATERIAL_TYPES  # noqa: E402
+from book_publisher_mcp.cover import DEFAULT_STYLE as COVER_DEFAULT, STYLES as COVER_STYLES  # noqa: E402
 
 data = {
     "structures": {k: g["structures"] for k, g in GENRES.items()},
     "chapterUnit": {k: g["chapter_unit"] for k, g in GENRES.items()},
     "materialTypes": {k: {"name": v.split(":")[0], "hint": v.split(":", 1)[1].strip()} for k, v in MATERIAL_TYPES.items()},
+    "palettes": {k: [list(p) for p in g["palette"]] for k, g in GENRES.items()},
+    "coverStyles": {k: v for k, v in COVER_STYLES.items() if k != "photo"},
+    "defaultCover": COVER_DEFAULT,
 }
 out = ROOT / "app/src/lib/genreData.ts"
 out.write_text(
     "// 자동 생성 파일: scripts/gen_interview_bank.py (원본: 출판 MCP genres.py, server.py). 직접 고치지 마세요.\n"
     "export type MaterialType = 'scene' | 'person' | 'emotion' | 'insight' | 'quote' | 'object' | 'fact';\n"
+    "export type CoverStyle = 'minimal' | 'classic' | 'bold' | 'poetry' | 'gradient';\n"
     "export const GENRE_DATA: {\n  structures: Record<string, Record<string, string[]>>;\n"
-    "  chapterUnit: Record<string, string>;\n  materialTypes: Record<MaterialType, { name: string; hint: string }>;\n} = "
+    "  chapterUnit: Record<string, string>;\n  materialTypes: Record<MaterialType, { name: string; hint: string }>;\n"
+    "  palettes: Record<string, [string, string][]>;\n  coverStyles: Record<CoverStyle, string>;\n  defaultCover: Record<string, CoverStyle>;\n} = "
     + json.dumps(data, ensure_ascii=False, separators=(",", ":")) + ";\n",
     encoding="utf-8",
 )
