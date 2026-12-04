@@ -25,7 +25,7 @@ try:  # mcp 2.x
 except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP as _Server  # type: ignore
 
-from . import analysis, cover, library, publishing, store
+from . import analysis, cover, library, publishing, screenplay, store, storyboard, voice
 from .genres import GENRES, all_interview_questions, book_types_overview, genre_or_raise, target_range
 
 INSTRUCTIONS = """이 서버는 사용자의 실제 경험으로 책을 만들어 출간·홍보까지 돕는다.
@@ -33,7 +33,12 @@ INSTRUCTIONS = """이 서버는 사용자의 실제 경험으로 책을 만들�
 → get_material_extraction_guide → save_material_cards → suggest_structures → save_outline
 → (get_writing_brief → 집필 → save_chapter)를 장마다 반복 → review_manuscript → design_cover
 → build_book_files → get_distribution_plan / create_submission_package → create_marketing_kit → publish_to_library.
-원칙: 인터뷰 질문은 한 번에 2~3개만 대화하듯 묻는다. 사용자의 실제 말투와 표현을 원고에 살린다.
+가장 중요한 원칙: 저자가 쓰고, AI는 저자 문체에 맞춰 돕는다. AI가 책을 대신 써 주는 도구가 아니다.
+- 인터뷰가 끝나면 analyze_voice로 저자 문체 프로필을 만들고, 모든 도움은 그 프로필에 맞춘다.
+- 도움 단계(set_assist_level)는 기본 coach(질문·방향만). continue(짧은 이어쓰기 제안), polish(최소 수정), draft(초안)는 저자가 원할 때만.
+- save_chapter의 source는 정직하게 적는다(author / ai_polish / ai_assisted / ai_draft). 저자 문장 유지율이 공개 서재에 표시된다.
+- 검토 때 check_voice로 저자 문체에서 벗어난 문장과 'AI 같은 표현'을 찾아 저자가 직접 고치게 한다.
+인터뷰 질문은 한 번에 2~3개만 대화하듯 묻는다. 사용자의 실제 말투와 표현을 원고에 살린다.
 사실·숫자·인용은 지어내지 않는다. 모를 때는 사용자에게 묻는다. 항상 get_project_status로 다음 단계를 안내한다.
 다른 사람의 책은 browse_library / get_library_book으로 보여 주고, 리뷰는 review_library_book으로 남긴다."""
 
@@ -77,6 +82,8 @@ def _next_step(proj: dict) -> dict:
         return {"next": "get_material_extraction_guide → save_material_cards", "why": "답변에서 장면·감정·통찰을 소재 카드로 뽑을 차례입니다."}
     if not planned:
         return {"next": "suggest_structures → save_outline", "why": "소재 카드로 목차를 설계할 차례입니다."}
+    if not (proj.get("voice") or {}).get("ok"):
+        return {"next": "analyze_voice", "why": "원고를 쓰기 전에 저자 문체 프로필을 만들어야 AI가 저자 문체에 맞춰 도울 수 있습니다."}
     if written < planned:
         nxt = next(i for i in range(1, planned + 1) if str(i) not in proj["chapters"])
         return {"next": f"get_writing_brief(chapter_no={nxt}) → save_chapter", "why": f"원고 {written}/{planned}장 완료. {nxt}장을 쓸 차례입니다."}
@@ -97,7 +104,7 @@ def _next_step(proj: dict) -> dict:
 
 @mcp.tool()
 def list_book_types() -> list[dict]:
-    """책 유형(소설, 수필·에세이, 시집, 철학·사유, 회고록, 실용·노하우, 여행기, 동화)별
+    """책 유형(소설, 수필·에세이, 시집, 철학·사유, 회고록, 실용·노하우, 여행기, 동화, 시나리오·대본)별
     세부 케이스, 구성 템플릿, 권장 분량, 어떤 사람에게 맞는지를 보여 준다. 프로젝트를 만들기 전에 호출."""
     return book_types_overview()
 
@@ -106,7 +113,7 @@ def list_book_types() -> list[dict]:
 def create_book_project(genre: str, working_title: str, author_name: str, case: str | None = None,
                         reader: str = "", core_message: str = "") -> dict:
     """새 책 프로젝트를 만든다.
-    genre: novel, essay, poetry, philosophy, memoir, practical, travel, children 중 하나
+    genre: novel, essay, poetry, philosophy, memoir, practical, travel, children, screenplay(시나리오) 중 하나
     case: 장르 안의 세부 케이스 키(list_book_types의 cases). 모르면 비워 둔다.
     reader: 이 책을 가장 필요로 할 독자 / core_message: 책의 핵심 메시지(가제 수준이어도 됨)"""
     g = genre_or_raise(genre)
@@ -115,6 +122,8 @@ def create_book_project(genre: str, working_title: str, author_name: str, case: 
     p = store.new_project(genre, case, working_title, author_name)
     p["info"]["reader"] = reader
     p["info"]["core_message"] = core_message
+    p["assist_level"] = "coach"
+    p["voice"] = None
     store.log(p, "프로젝트 생성")
     store.save(p)
     lo, hi = target_range(genre, case)
@@ -144,6 +153,9 @@ def get_project_status(project_id: str) -> dict:
         "chapters_written": len(p["chapters"]),
         "length": st, "target_chars": f"{lo:,}~{hi:,}자",
         "progress_pct": min(100, round(st["글자수_공백포함"] / lo * 100)) if lo else 0,
+        "assist_level": voice.ASSIST_LEVELS[p.get("assist_level", "coach")],
+        "voice_profile_ready": bool((p.get("voice") or {}).get("ok")),
+        "authorship": voice.book_authorship(p["chapters"]),
         "outputs": p.get("outputs", {}),
         "next_step": _next_step(p),
     }
@@ -309,52 +321,160 @@ def save_outline(project_id: str, logline: str, structure: str, chapters: list[d
 # =========================================================================== 5. 원고
 
 @mcp.tool()
-def get_writing_brief(project_id: str, chapter_no: int) -> dict:
-    """한 장(편)을 쓰는 데 필요한 모든 것: 장 계획, 배정된 소재 카드 전문, 저자 말투 샘플,
-    장르 문체 가이드, 목표 분량, 앞 장의 마지막 부분(연결용). AI는 이 브리프로 초고를 쓰고 save_chapter로 저장한다."""
+def set_assist_level(project_id: str, assist_level: str) -> dict:
+    """AI가 얼마나 도울지 정한다(저자가 고른다).
+    coach(기본): 질문·장면 순서·방향만, 문장은 저자가 씀
+    continue: 저자가 쓴 다음 1~2문단만 제안
+    polish: 저자 초고를 최소 수정
+    draft: 저자가 명시적으로 원할 때만 초안 작성"""
+    if assist_level not in voice.ASSIST_LEVELS:
+        raise ValueError(f"assist_level: {', '.join(voice.ASSIST_LEVELS)}")
+    p = store.load(project_id)
+    p["assist_level"] = assist_level
+    store.save(p)
+    return {"assist_level": voice.ASSIST_LEVELS[assist_level]}
+
+
+@mcp.tool()
+def analyze_voice(project_id: str, samples: list[str] | None = None, use_interview: bool = True) -> dict:
+    """저자 문체 프로필을 만든다: 평균 문장 길이, 종결어미(~다/~요/~니다), 1인칭, 쉼표·질문·대화 비율,
+    자주 쓰는 표현, 본보기 문장, 그리고 AI가 지켜야 할 문체 규칙.
+    samples: 저자가 직접 쓴 글(블로그·일기·메모·SNS 글 등)을 그대로 붙여 넣는다. 많을수록 정확하다.
+    use_interview: 인터뷰 답변(저자 말투 그대로 저장됨)도 분석에 포함."""
+    p = store.load(project_id)
+    texts = list(samples or [])
+    if use_interview:
+        texts += [v["answer"] for v in p["interview"].values() if v.get("answer")]
+    texts += [c["author_text"] for c in p["chapters"].values() if c.get("author_text")]
+    prof = voice.profile(texts)
+    if prof.get("ok"):
+        p["voice"] = prof
+        p.setdefault("voice_samples", [])
+        p["voice_samples"] = (p["voice_samples"] + list(samples or []))[-50:]
+        store.save(p)
+    prof["next_step"] = _next_step(p)
+    return prof
+
+
+@mcp.tool()
+def get_writing_brief(project_id: str, chapter_no: int, mode: str | None = None) -> dict:
+    """한 장을 쓸 때 AI가 '어떻게 도울지'를 담은 브리프. 저자가 쓰고 AI는 돕는다.
+    mode: coach / continue / polish / draft (비우면 프로젝트의 assist_level)
+    포함: 장 계획, 소재 카드 전문, 저자 문체 프로필과 규칙, 저자가 이미 쓴 글, 앞 장의 끝, 모드별 행동 지침."""
     p = store.load(project_id)
     ol = p.get("outline") or {}
     chs = ol.get("chapters", [])
     if not 1 <= chapter_no <= len(chs):
         raise ValueError(f"chapter_no는 1~{len(chs)}")
+    mode = mode or p.get("assist_level", "coach")
+    if mode not in voice.ASSIST_LEVELS:
+        raise ValueError(f"mode: {', '.join(voice.ASSIST_LEVELS)}")
     plan = chs[chapter_no - 1]
     mats = [m for m in p["materials"] if m["id"] in plan["material_ids"]]
-    voice = [m["content"] for m in p["materials"] if m["type"] == "quote"][:6]
-    if not voice:
-        voice = [v["answer"][:200] for v in list(p["interview"].values())[:4]]
+    own_words = [m["content"] for m in p["materials"] if m["type"] == "quote"]
+    own_words += [v["answer"] for v in p["interview"].values() if v.get("answer")]
+    prof = p.get("voice") or {}
+    cur = p["chapters"].get(str(chapter_no), {})
     prev = p["chapters"].get(str(chapter_no - 1), {}).get("content", "")
     g = GENRES[p["genre"]]
+    guide = {
+        "coach": [
+            "문장을 대신 쓰지 않는다.",
+            "이 장의 장면 순서를 소재 카드 id로 제안한다(3~6개 장면).",
+            "장면마다 저자에게 던질 질문을 1~2개씩 준다. 저자가 기억을 떠올리면 그대로 쓰게 한다.",
+            "첫 문장 후보는 저자 자신의 인터뷰 답변에서 그대로 골라 보여 준다(새로 짓지 않는다).",
+            "저자가 쓴 글을 받으면 save_chapter(source='author')로 저장하고, check_voice 대신 칭찬 1개 + 질문 1개로 다음 장면을 이끈다.",
+        ],
+        "continue": [
+            "저자가 쓴 마지막 부분(author_draft의 끝) 다음에 올 1~2문단, 300자 이내만 제안한다.",
+            "voice_rules를 지키고, 저자의 본보기 문장(sample_sentences)의 리듬을 따른다.",
+            "제안은 [제안]으로 표시하고 2가지 방향을 준다. 저자가 고르거나 고쳐 쓴다.",
+            "채택된 내용을 합쳐 저장할 때 source='ai_assisted'.",
+        ],
+        "polish": [
+            "저자 초고(author_draft)를 최소한만 고친다: 맞춤법, 띄어쓰기, 중복, 모호한 지시어, 사실 확인 필요 표시.",
+            "문장 구조, 어휘, 종결어미, 문단 순서는 바꾸지 않는다. 문장을 새로 추가하지 않는다.",
+            "바꾼 곳을 '원문 → 수정' 목록으로 보여 주고 저자 동의를 받은 뒤 source='ai_polish'로 저장한다.",
+            "목표: 저자 문장 유지율 90% 이상.",
+        ],
+        "draft": [
+            "저자가 명시적으로 초안을 원했을 때만 쓴다.",
+            "저자 인터뷰 답변(author_own_words)의 문장을 최대한 그대로 살려 엮는다. 새 표현은 최소로.",
+            "voice_rules를 지키고 AI 같은 표현을 쓰지 않는다. 사실·숫자·실명은 소재 카드에 있는 것만.",
+            "저장은 source='ai_draft'. 저장 후 저자에게 직접 고쳐 쓰기를 권한다(고친 글은 source='author'로 다시 저장).",
+        ],
+    }[mode]
     return {
+        "mode": voice.ASSIST_LEVELS[mode],
+        "how_to_help": guide,
         "book": {"title": p["info"]["title"], "logline": ol.get("logline"), "reader": p["info"]["reader"], "tone": p["info"].get("tone")},
-        "chapter": plan, "materials": mats, "author_voice_samples": voice,
+        "chapter": plan, "materials": mats,
+        "voice_rules": prof.get("rules") or ["문체 프로필이 없습니다. 먼저 analyze_voice를 실행하세요."],
+        "sample_sentences": prof.get("sample_sentences", []),
+        "author_own_words": own_words[:12],
+        "author_draft": cur.get("author_text") or None,
+        "current_content": cur.get("content") or None,
         "previous_chapter_ending": prev[-800:] if prev else None,
         "next_chapter_plan": chs[chapter_no] if chapter_no < len(chs) else None,
-        "style_guide": g["style"],
+        "genre_style": g["style"],
         "format_rules": ["'## 소제목', '> 인용', '***' 장면 전환을 쓸 수 있다.",
                          "시집은 시마다 '### 시 제목'으로 시작한다.", "그림책은 장면 사이를 '---'로 구분한다.",
-                         "문단은 빈 줄 없이 한 줄에 한 문단으로 써도 된다."],
+                         "시나리오는 'S#1. 장소 / 시간', '인물: 대사', 'NA: 내레이션', 괄호 지문을 쓴다."],
         "rules": ["소재 카드에 없는 사실·숫자·실명을 지어내지 않는다. 필요하면 [확인 필요: ...]로 표시한다.",
-                  "저자 말투 샘플의 어휘와 리듬을 살린다.",
-                  f"목표 분량 약 {plan['target_chars']:,}자. 너무 길면 두 번에 나눠 save_chapter(append=True).",
-                  "초고를 사용자에게 보여 주고 고칠 점을 물은 뒤 반영본을 다시 저장한다."],
+                  f"목표 분량 약 {plan['target_chars']:,}자."],
     }
 
 
 @mcp.tool()
-def save_chapter(project_id: str, chapter_no: int, content: str, title: str | None = None, append: bool = False) -> dict:
-    """원고 한 장을 저장한다. append=True면 기존 내용 뒤에 이어 붙인다(긴 장을 나눠 쓸 때)."""
+def save_chapter(project_id: str, chapter_no: int, content: str, source: str,
+                 title: str | None = None, append: bool = False) -> dict:
+    """원고 한 장을 저장한다. source는 정직하게 적는다(공개 서재에 저자 문장 유지율로 표시됨):
+    author = 저자가 직접 쓴 글 그대로 / ai_polish = 저자 글을 AI가 최소 수정 /
+    ai_assisted = 저자 글 + AI 이어쓰기 제안 일부 채택 / ai_draft = AI 초안
+    append=True면 기존 내용 뒤에 이어 붙인다(긴 장을 나눠 쓸 때)."""
+    if source not in voice.SOURCES:
+        raise ValueError(f"source: {', '.join(voice.SOURCES)}")
     p = store.load(project_id)
     key = str(chapter_no)
     old = p["chapters"].get(key, {})
     plan = next((c for c in (p.get("outline") or {}).get("chapters", []) if c["no"] == chapter_no), {})
     new_content = (old.get("content", "") + "\n" + content) if append and old else content
-    p["chapters"][key] = {"title": title or old.get("title") or plan.get("title") or f"{chapter_no}장",
-                          "content": new_content, "updated": store.now(), "version": old.get("version", 0) + 1}
+    author_text = old.get("author_text", "")
+    if source == "author":
+        author_text = (author_text + "\n" + content) if append and author_text else content
+    ch = {"title": title or old.get("title") or plan.get("title") or f"{chapter_no}장",
+          "content": new_content, "updated": store.now(), "version": old.get("version", 0) + 1,
+          "source": source, "author_text": author_text,
+          "history": (old.get("history", []) + [{"version": old.get("version", 0) + 1, "source": source,
+                                                 "chars": len(new_content), "at": store.now()}])[-30:]}
+    ch["author_retention"] = 1.0 if source == "author" else voice.retention(author_text, new_content)
+    p["chapters"][key] = ch
     store.advance(p, "draft")
     store.save(p)
     st = analysis.stats(new_content)
-    return {"chapter": chapter_no, "chars": st["글자수_공백포함"], "target": plan.get("target_chars"),
-            "version": p["chapters"][key]["version"], "next_step": _next_step(p)}
+    res = {"chapter": chapter_no, "chars": st["글자수_공백포함"], "target": plan.get("target_chars"),
+           "version": ch["version"], "source": voice.SOURCES[source],
+           "author_retention": ch["author_retention"], "book_author_share": voice.book_authorship(p["chapters"])["author_share"],
+           "next_step": _next_step(p)}
+    if source != "author" and ch["author_retention"] < 0.6:
+        res["warning"] = "저자 문장 유지율이 60% 미만입니다. 저자가 직접 고쳐 쓰도록 권하세요."
+    return res
+
+
+@mcp.tool()
+def check_voice(project_id: str, chapter_no: int | None = None) -> dict:
+    """원고가 저자 문체에서 벗어난 곳을 찾는다: 문장 길이·종결어미 차이, 'AI 같은 표현', 그리고 문체 일치 점수.
+    표시된 문장은 저자에게 보여 주고 저자가 직접 고치게 한다."""
+    p = store.load(project_id)
+    chs = store.ordered_chapters(p)
+    if chapter_no is not None:
+        chs = [(n, c) for n, c in chs if n == chapter_no]
+    text = "\n".join(c["content"] for _, c in chs)
+    res = voice.compare(p.get("voice") or {}, text)
+    res["authorship"] = voice.book_authorship(dict((str(n), c) for n, c in chs))
+    if not (p.get("voice") or {}).get("ok"):
+        res["note"] = "문체 프로필이 없어 'AI 같은 표현'만 검사했습니다. analyze_voice를 먼저 실행하세요."
+    return res
 
 
 @mcp.tool()
@@ -389,9 +509,12 @@ def review_manuscript(project_id: str, chapter_no: int | None = None, trim: str 
     lo, hi = target_range(p["genre"], p.get("case"))
     st = analysis.stats(text, trim)
     rv = analysis.review(text, GENRES[p["genre"]]["checklist"])
-    per_ch = [{"no": n, "title": c["title"], "chars": len(c["content"])} for n, c in chs]
+    per_ch = [{"no": n, "title": c["title"], "chars": len(c["content"]), "source": c.get("source"), "author_retention": c.get("author_retention")} for n, c in chs]
     result = {"stats": st, "target": f"{lo:,}~{hi:,}자", "progress_pct": round(st["글자수_공백포함"] / lo * 100),
-              "chapters": per_ch, "review": rv}
+              "chapters": per_ch, "review": rv, "voice": voice.compare(p.get("voice") or {}, text),
+              "authorship": voice.book_authorship(dict((str(n), c) for n, c in chs))}
+    if p["genre"] == "screenplay":
+        result["screenplay"] = screenplay.stats(text)
     if chapter_no is None:
         p["reviews"].append({"at": store.now(), "stats": st, "issues": rv["자동_진단"]})
         store.advance(p, "review")
@@ -520,7 +643,7 @@ def build_book_files(project_id: str, trim: str = "a5", font: str = "myeongjo", 
 @mcp.tool()
 def get_distribution_plan(project_id: str, goal: str = "all") -> dict:
     """출간 경로별 방법과 체크리스트. goal: ebook(전자책 자가출판), pod(종이책 주문형 인쇄),
-    traditional(출판사 투고), indie(독립출판·펀딩), all. ISBN 안내와 이 책에 맞는 추천 경로 포함."""
+    traditional(출판사 투고), indie(독립출판·펀딩), screenplay(시나리오 공모전·제작사·직접 제작), all. ISBN 안내와 이 책에 맞는 추천 경로 포함."""
     p = store.load(project_id)
     store.advance(p, "distribution")
     store.save(p)
@@ -579,6 +702,168 @@ def create_marketing_kit(project_id: str, launch_date: str | None = None) -> dic
     kit["next_step"] = _next_step(p)
     return kit
 
+
+
+# =========================================================================== 9-2. 콘티·영상
+
+ASPECTS = {"16:9": "가로(유튜브·영화)", "9:16": "세로(쇼츠·릴스·틱톡)", "1:1": "정사각", "4:5": "인스타 피드"}
+
+
+def _board(p: dict) -> dict:
+    b = p.get("storyboard")
+    if not b:
+        raise ValueError("콘티가 없습니다. build_storyboard를 먼저 실행하세요.")
+    return b
+
+
+def _export_board(project_id: str, p: dict) -> dict:
+    files = storyboard.export(p, p["storyboard"], store.output_dir(project_id) / "storyboard")
+    p["outputs"]["storyboard"] = files["pdf"]
+    return {k: (_file_info(project_id, v) if k != "total_seconds" else v) for k, v in files.items()}
+
+
+@mcp.tool()
+def build_storyboard(project_id: str, chapter_no: int | None = None, visual_style: str = "",
+                     aspect: str = "9:16") -> dict:
+    """원고로 콘티(컷 목록)를 만든다. 영상 제작으로 이어지는 출발점.
+    시나리오 장르: 씬마다 설정 컷 → 행동 컷 → 대사 클로즈업(최대 2개). chapter_no로 회차 하나만 만들 수 있다.
+    다른 장르: 소재 카드 장면과 책 속 문장으로 북트레일러 콘티(6컷 안팎).
+    visual_style: 예) 'Korean indie film, 35mm film grain, muted colors' (비우면 저자에게 물어 정한다)
+    aspect: 9:16(쇼츠·릴스), 16:9(유튜브·영화), 1:1, 4:5
+    결과: 컷마다 이미지 프롬프트·영상 프롬프트·자막·길이, 인물 레퍼런스, 콘티 PDF·CSV·MD.
+    프롬프트는 한국어가 섞인 초안이다. AI가 영어로 다듬어 save_storyboard로 저장한 뒤 이미지·영상 생성 도구에 넣는다."""
+    if aspect not in ASPECTS:
+        raise ValueError(f"aspect: {', '.join(ASPECTS)}")
+    p = store.load(project_id)
+    style = visual_style or "cinematic still, natural light, film grain, muted colors"
+    if p["genre"] == "screenplay":
+        chs = store.ordered_chapters(p)
+        if chapter_no is not None:
+            chs = [(n, c) for n, c in chs if n == chapter_no]
+        if not chs:
+            raise ValueError("대본이 없습니다.")
+        content = "\n".join(c["content"] for _, c in chs)
+        shots = storyboard.from_screenplay(content, style, aspect)
+        kind = "screenplay"
+    else:
+        shots = storyboard.trailer(p, style, aspect)
+        kind = "book_trailer"
+    if not shots:
+        raise ValueError("컷을 만들 장면이 없습니다. 시나리오는 'S#1. 장소 / 시간' 씬 머리가 필요하고, 책은 장면(scene) 소재 카드가 필요합니다.")
+    p["storyboard"] = {"kind": kind, "style": style, "aspect": aspect, "chapter_no": chapter_no,
+                       "characters": storyboard.character_refs(p, shots), "shots": shots, "updated": store.now()}
+    files = _export_board(project_id, p)
+    store.save(p)
+    return {"kind": kind, "shots": len(shots), "total_seconds": files["total_seconds"],
+            "characters": p["storyboard"]["characters"], "preview": shots[:4], "files": files,
+            "next": ["1) 저자와 화면 분위기(visual_style)를 확인한다.",
+                     "2) 각 컷의 image_prompt·video_prompt를 영어로 다듬어 save_storyboard로 저장한다(prompt_status='refined').",
+                     "3) 인물 레퍼런스 이미지부터 만들고, 컷 이미지 → 컷 영상 순서로 연결된 생성 도구를 쓴다.",
+                     "4) 만든 결과를 update_shot으로 컷마다 기록한다."]}
+
+
+@mcp.tool()
+def get_storyboard(project_id: str) -> dict:
+    """현재 콘티 전체(컷, 인물 레퍼런스, 진행 상태)를 본다."""
+    p = store.load(project_id)
+    b = _board(p)
+    done = sum(1 for s in b["shots"] if s["status"] == "video_done")
+    return {**b, "progress": f"영상 완료 {done}/{len(b['shots'])}컷"}
+
+
+@mcp.tool()
+def save_storyboard(project_id: str, shots: list[dict] | None = None, characters: list[dict] | None = None,
+                    visual_style: str | None = None) -> dict:
+    """다듬은 콘티를 저장한다. shots는 id 기준으로 기존 컷을 덮어쓰고, 새 id는 추가된다.
+    컷 필드: id, description_ko, shot_size, subtitle, narration, duration_s, image_prompt, video_prompt, prompt_status.
+    characters: [{name, description_ko, ref_prompt}] / delete: 컷에 "delete": true를 주면 삭제."""
+    p = store.load(project_id)
+    b = _board(p)
+    idx = {s["id"]: s for s in b["shots"]}
+    for s in shots or []:
+        sid = s.get("id")
+        if not sid:
+            continue
+        if s.get("delete"):
+            b["shots"] = [x for x in b["shots"] if x["id"] != sid]
+            idx.pop(sid, None)
+            continue
+        if sid in idx:
+            idx[sid].update({k: v for k, v in s.items() if k not in ("image", "video", "audio")})
+        else:
+            new = {"scene_no": 0, "heading": "", "shot_size": "행동", "description_ko": "", "characters": [], "subtitle": "",
+                   "narration": "", "duration_s": 4, "image_prompt": "", "video_prompt": "", "prompt_status": "refined",
+                   "image": None, "video": None, "audio": None, "status": "todo", **s}
+            b["shots"].append(new)
+            idx[sid] = new
+    if characters is not None:
+        old = {c["name"]: c for c in b.get("characters", [])}
+        for c in characters:
+            old[c["name"]] = {**old.get(c["name"], {"ref_image": None}), **c}
+        b["characters"] = list(old.values())
+    if visual_style:
+        b["style"] = visual_style
+    b["updated"] = store.now()
+    files = _export_board(project_id, p)
+    store.save(p)
+    return {"shots": len(b["shots"]), "total_seconds": files["total_seconds"], "files": files}
+
+
+@mcp.tool()
+def update_shot(project_id: str, shot_id: str, image_url: str | None = None, video_url: str | None = None,
+                audio_url: str | None = None, status: str | None = None, note: str | None = None) -> dict:
+    """이미지·영상·음성 생성 도구로 만든 결과를 컷에 기록한다. 이미지 URL은 받아 두어 콘티 PDF에 썸네일로 들어간다.
+    shot_id: 컷 id(예: S3-2) 또는 인물 레퍼런스는 'char:이름'
+    status: todo / image_done / video_done / approved / redo"""
+    p = store.load(project_id)
+    b = _board(p)
+    out = store.output_dir(project_id) / "storyboard" / "media"
+    out.mkdir(parents=True, exist_ok=True)
+
+    def _fetch(url: str, name: str) -> dict:
+        info = {"url": url}
+        if url.startswith(("http://", "https://")) and name.endswith((".png", ".jpg")):
+            try:
+                dst = out / name
+                urllib.request.urlretrieve(url, dst)
+                from PIL import Image as _I
+
+                _I.open(dst).verify()
+                info["path"] = str(dst)
+            except Exception as e:  # 이미지 저장 실패는 기록만
+                info["download_error"] = str(e)[:120]
+        return info
+
+    if shot_id.startswith("char:"):
+        name = shot_id[5:]
+        c = next((c for c in b.get("characters", []) if c["name"] == name), None)
+        if not c:
+            raise ValueError(f"인물 레퍼런스 없음: {name}")
+        if image_url:
+            c["ref_image"] = _fetch(image_url, f"char_{len(b['characters'])}_{abs(hash(name)) % 10000}.png")
+        store.save(p)
+        return {"character": c}
+    s = next((x for x in b["shots"] if x["id"] == shot_id), None)
+    if not s:
+        raise ValueError(f"컷 없음: {shot_id}")
+    if image_url:
+        s["image"] = _fetch(image_url, f"{shot_id}.png")
+        s["status"] = "image_done"
+    if video_url:
+        s["video"] = {"url": video_url}
+        s["status"] = "video_done"
+    if audio_url:
+        s["audio"] = {"url": audio_url}
+    if status:
+        if status not in ("todo", "image_done", "video_done", "approved", "redo"):
+            raise ValueError("status: todo, image_done, video_done, approved, redo")
+        s["status"] = status
+    if note:
+        s["note"] = note
+    files = _export_board(project_id, p)
+    store.save(p)
+    done = sum(1 for x in b["shots"] if x["status"] in ("video_done", "approved"))
+    return {"shot": s, "progress": f"영상 완료 {done}/{len(b['shots'])}컷", "storyboard_pdf": files["pdf"]}
 
 # =========================================================================== 10. 공개 서재
 

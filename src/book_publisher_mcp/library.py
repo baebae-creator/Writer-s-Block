@@ -19,7 +19,7 @@ import shutil
 from html import escape
 from pathlib import Path
 
-from . import analysis, store
+from . import analysis, store, voice
 from .genres import GENRES
 
 ALLOWED_FILES = {"cover.png", "sample.pdf", "book.epub", "book.pdf"}
@@ -80,6 +80,7 @@ def publish(proj: dict, access: str, buy_links: dict, sample_pdf: str, cover_png
         "sample_title": chapters[0][1].get("title", "") if chapters else "",
         "sample_text": sample,
         "chars": len(full_text),
+        "authorship": voice.book_authorship(proj["chapters"]),
         "access": access,
         "buy_links": buy_links or {},
         "keywords": info.get("keywords", []),
@@ -132,7 +133,8 @@ def browse(genre: str | None = None, query: str | None = None, sort: str = "new"
         avg, cnt = _rating(m["book_id"])
         books.append({"book_id": m["book_id"], "title": m["title"], "author": m["author"], "genre": m["genre_name"],
                       "logline": m.get("logline", ""), "access": m["access"], "rating": avg, "reviews": cnt,
-                      "views": m.get("views", 0), "published_at": m["published_at"]})
+                      "views": m.get("views", 0), "published_at": m["published_at"],
+                      "author_share": (m.get("authorship") or {}).get("author_share")})
     key = {"new": lambda b: b["published_at"], "popular": lambda b: b["views"], "rating": lambda b: (b["rating"], b["reviews"])}.get(sort)
     if key is None:
         raise ValueError("sort는 new, popular, rating 중 하나")
@@ -204,6 +206,7 @@ section{margin-top:40px}section h4{font-family:sans-serif;font-size:13px;letter-
 blockquote{margin:14px 0;padding-left:14px;border-left:3px solid var(--accent);font-size:17px;line-height:1.7}
 .sample{background:var(--card);padding:36px 40px;border-radius:6px;line-height:2;font-size:16.5px;white-space:pre-wrap}
 .rv{padding:12px 0;border-bottom:1px solid var(--line);font-family:sans-serif;font-size:14px}.rv .s{color:var(--accent)}
+.badge{display:inline-flex;flex-direction:column;gap:2px;margin-top:12px;padding:10px 14px;border:1px solid var(--accent);border-radius:8px;font-family:sans-serif;font-size:12px;color:var(--mute)}.badge b{color:var(--accent);font-size:15px}.badge .src{font-size:11px}
 footer{text-align:center;color:var(--mute);font-family:sans-serif;font-size:12px;padding:30px}
 """
 
@@ -231,6 +234,8 @@ def render_index(base: str, genre: str | None, q: str | None, sort: str) -> str:
         img = (f'<img src="{base}/files/{bid}/cover.png" alt="{escape(b["title"])} 표지">'
                if "cover.png" in meta.get("files", []) else f'<div class="ph">{escape(b["title"])}</div>')
         rate = f'{_stars(b["rating"])} {b["rating"]} ({b["reviews"]})' if b["reviews"] else "아직 리뷰 없음"
+        if b.get("author_share") is not None:
+            rate += f' · 저자 문장 {round(b["author_share"] * 100)}%' 
         cards.append(f'<a class="book" href="{base}/{bid}">{img}<h3>{escape(b["title"])}</h3>'
                      f'<div class="a">{escape(b["author"])} · {escape(b["genre"])}</div><div class="r">{rate}</div></a>')
     if not cards:
@@ -238,6 +243,16 @@ def render_index(base: str, genre: str | None, q: str | None, sort: str) -> str:
     body = (f'<header><h1>공개 서재</h1><p>각자의 경험으로 쓴 책들 · {len(books)}권</p></header>'
             f'<div class="bar">{"".join(chips)}{form}</div><div class="grid">{"".join(cards)}</div>')
     return _PAGE.format(title="공개 서재", css=_CSS, body=body)
+
+
+def _auth_badge(m: dict) -> str:
+    a = m.get("authorship") or {}
+    if not a:
+        return ""
+    share = round(a.get("author_share", 0) * 100)
+    parts = " · ".join(f"{escape(voice.SOURCES.get(k, k))} {round(v * 100)}%" for k, v in a.get("by_source", {}).items())
+    return (f'<div class="badge"><b>저자 문장 유지율 {share}%</b><span>최종 원고 중 저자가 직접 쓴 문장에서 온 비율</span>'
+            f'<span class="src">{parts}</span></div>')
 
 
 def render_book(base: str, book_id: str) -> str:
@@ -262,6 +277,7 @@ def render_book(base: str, book_id: str) -> str:
 <div class="meta">{escape(m['genre_name'])}</div><h2 class="t">{escape(m['title'])}</h2>
 <p class="sub">{escape(m.get('subtitle') or '')}</p>
 <div class="meta"><b>{escape(m['author'])}</b> · 약 {m['chars']:,}자 · 조회 {m['views']} · {rating}</div>
+{_auth_badge(m)}
 <p style="font-size:17px;line-height:1.8">{escape(m.get('logline') or '')}</p>
 <div class="btns">{''.join(btns)}</div></div></div>
 {f'<section><h4>책 소개</h4><p style="line-height:1.9;white-space:pre-wrap">{escape(m["intro"])}</p></section>' if m.get('intro') else ''}

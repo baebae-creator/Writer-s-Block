@@ -43,7 +43,7 @@ CH3 = """돌아오는 날에도 비가 왔다. 출발하던 날과 같은 부두
 
 def main():
     types = S.list_book_types()
-    assert len(types) == 8, types
+    assert len(types) == 9 and types[-2]["genre"] == "screenplay"
     r = S.create_book_project("essay", "바다 위의 일 년", "배영대", case="career_essay",
                               reader="낯선 곳으로 떠나야 하는 20대", core_message="견딘다는 것은 매일 다시 시작하는 것")
     pid = r["project_id"]
@@ -77,11 +77,30 @@ def main():
         {"title": "십 년째 끊는 중", "summary": "바다 위의 반복", "material_ids": ["m3", "m5"]},
         {"title": "같이 젖으려는 사람처럼", "summary": "귀환", "material_ids": ["m2", "m4"]},
     ])
+    assert S.get_project_status(pid)["next_step"]["next"] == "analyze_voice"
+    vp = S.analyze_voice(pid, samples=[CH1, "요즘은 아침마다 바다를 본다. 별일은 없다. 그래도 매일 다시 시작한다. 커피는 식었다. 나는 그게 좋다."])
+    assert vp["ok"] and vp["main_ending"] == "다체", vp
+    print("voice rules", vp["rules"][:3])
     b = S.get_writing_brief(pid, 2)
-    assert b["materials"] and b["previous_chapter_ending"] is None
-    for i, c in enumerate([CH1, CH2, CH3], 1):
-        S.save_chapter(pid, i, c)
-    assert S.get_writing_brief(pid, 2)["previous_chapter_ending"]
+    assert b["materials"] and b["previous_chapter_ending"] is None and b["mode"].startswith("코치")
+    S.save_chapter(pid, 1, CH1, source="author")
+    # 2장: 저자 초고 → AI 최소 수정(다듬기)
+    S.save_chapter(pid, 2, CH2, source="author")
+    polished = CH2.replace("하루는 길고 한 달은 짧다.", "하루는 길고, 한 달은 짧다.")
+    r2 = S.save_chapter(pid, 2, polished, source="ai_polish")
+    assert r2["author_retention"] > 0.9, r2
+    # 3장: AI 초안(저자 원문 없음) → 유지율 0, AI 같은 표현 탐지
+    draft3 = CH3 + "\n돌이켜보면 그것은 내 인생의 소중한 여정이었다. 진정한 성장의 밑거름이 되었다."
+    r3 = S.save_chapter(pid, 3, draft3, source="ai_draft")
+    assert r3["author_retention"] == 0 and "warning" in r3
+    cv = S.check_voice(pid, 3)
+    assert cv["ai_phrase_count"] >= 2, cv
+    print("check_voice", cv["voice_match_score"], cv["flagged_sentences"][:1])
+    # 저자가 직접 고쳐 쓴 3장
+    S.save_chapter(pid, 3, CH3, source="author")
+    assert S.get_writing_brief(pid, 2, mode="polish")["author_draft"]
+    assert S.get_writing_brief(pid, 3)["previous_chapter_ending"]
+    print("authorship", S.get_project_status(pid)["authorship"])
     rv = S.review_manuscript(pid)
     print("review", rv["stats"], rv["review"]["자동_진단"])
 
@@ -118,8 +137,9 @@ def main():
     S.save_interview_answers(p2, [{"question_id": f"c{i}", "answer": "산, 안개, 아버지의 등"} for i in range(1, 12)])
     S.save_material_cards(p2, [{"type": "object", "title": "안개", "content": "새벽 산의 안개"}])
     S.save_outline(p2, "산과 안개 사이에서 부르는 이름들", "4부", [{"title": "1부 새벽"}, {"title": "2부 능선"}])
-    S.save_chapter(p2, 1, "### 진악산\n안개가 먼저 산을 오른다\n나는 그 뒤를 따라\n이름을 부른다\n\n돌아보지 않는 등이\n산이 되었다\n### 새벽\n첫 새가 운다\n아무도 깨우지 않으려고")
-    S.save_chapter(p2, 2, "### 능선\n바람이 길을 지운다\n그래도 걷는다")
+    S.analyze_voice(p2, samples=["안개가 먼저 산을 오른다. 나는 그 뒤를 따라간다. 이름을 부른다. 아무도 대답하지 않는다. 그래도 부른다. 산이 대답한다."])
+    S.save_chapter(p2, 1, source="author", content="### 진악산\n안개가 먼저 산을 오른다\n나는 그 뒤를 따라\n이름을 부른다\n\n돌아보지 않는 등이\n산이 되었다\n### 새벽\n첫 새가 운다\n아무도 깨우지 않으려고")
+    S.save_chapter(p2, 2, "### 능선\n바람이 길을 지운다\n그래도 걷는다", source="author")
     S.review_manuscript(p2)
     S.design_cover(p2)
     pf = S.build_book_files(p2, trim="46pan")
@@ -127,6 +147,47 @@ def main():
     S.publish_to_library(p2, access="sample")
     S.review_library_book(lib["book_id"], 5, "부두 장면에서 울컥했어요.", "독자1")
     S.review_library_book(lib["book_id"], 4, "짧지만 오래 남는 책.", "독자2")
+
+    # 시나리오 → 콘티
+    r3p = S.create_book_project("screenplay", "부두의 비", "배영대", case="shortform")
+    p3 = r3p["project_id"]
+    S.save_interview_answers(p3, [{"question_id": f"c{i}", "answer": "비 오는 부두, 어머니, 접은 우산. 나는 대답하지 않았다."} for i in range(1, 12)]
+                             + [{"question_id": "s3", "answer": "영대: 20대 후반, 짧은 머리, 해군 근무복. 어머니: 50대, 회색 코트, 접은 우산."}])
+    S.save_material_cards(p3, [{"type": "person", "title": "어머니", "content": "50대, 회색 코트, 접은 우산을 든 채 서 있다"}])
+    S.save_outline(p3, "떠나는 날과 돌아오는 날, 같은 부두의 비", "회차형", [{"title": "1화 떠나는 날"}])
+    S.analyze_voice(p3)
+    SCRIPT = """S#1. 군항 부두 / 새벽
+비가 내린다. 정박한 함정 위로 안개가 걸려 있다.
+영대(28)가 배낭 끈을 고쳐 맨다. 손이 자꾸 미끄러진다.
+어머니: (우산을 접으며) 밥은 꼭 챙겨 먹어라.
+영대: ...
+(대답 대신 고개만 끄덕인다)
+NA: 그날 나는 대답하지 못했다. 목소리가 떨릴 것 같았다.
+CUT TO.
+S#2. 함정 선실 / 밤
+좁은 철제 침대. 엔진 소리가 울린다.
+영대가 천장의 녹슨 나사를 센다.
+영대: (혼잣말로) 열둘.
+S#3. 군항 부두 / 낮
+1년 뒤. 같은 부두, 같은 비.
+어머니가 우산을 쓰고 서 있다. 영대가 다가가자 우산을 접는다.
+어머니: 밥은 잘 먹었냐.
+영대: 네. 잘 먹었어요."""
+    S.save_chapter(p3, 1, SCRIPT, source="author")
+    rv3 = S.review_manuscript(p3)
+    assert rv3["screenplay"]["씬_수"] == 3, rv3["screenplay"]
+    print("screenplay stats", rv3["screenplay"])
+    sb = S.build_storyboard(p3, visual_style="Korean indie film, 35mm grain, muted blue-grey", aspect="9:16")
+    print("storyboard", sb["shots"], "shots", sb["total_seconds"], "s, chars:", [c["name"] for c in sb["characters"]])
+    assert sb["shots"] >= 6 and any(c["name"] == "어머니" for c in sb["characters"])
+    S.save_storyboard(p3, shots=[{"id": "S1-1", "image_prompt": "Korean indie film still, naval pier at pre-dawn in rain, fog over a docked warship, 9:16, no text", "prompt_status": "refined"}])
+    u = S.update_shot(p3, "S1-1", video_url="https://example.com/s1-1.mp4")
+    assert u["shot"]["status"] == "video_done"
+    S.design_cover(p3)
+    f3 = S.build_book_files(p3, trim="a5")
+    print("screenplay pdf pages", f3["pdf"]["pages"])
+    bt = S.build_storyboard(pid, aspect="16:9")
+    print("book trailer shots", bt["shots"])
 
     br = S.browse_library(sort="rating")
     assert br["count"] == 2 and br["books"][0]["rating"] == 4.5, br

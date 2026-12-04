@@ -24,7 +24,7 @@ STYLES = {
 
 DEFAULT_STYLE = {
     "novel": "classic", "essay": "minimal", "poetry": "poetry", "philosophy": "minimal",
-    "memoir": "classic", "practical": "bold", "travel": "gradient", "children": "gradient",
+    "memoir": "classic", "practical": "bold", "travel": "gradient", "children": "gradient", "screenplay": "bold",
 }
 
 # 판형(mm): (가로, 세로)

@@ -23,6 +23,10 @@ p { text-indent: 1em; margin: 0 0 0.4em; text-align: justify; }
 p.poem { text-indent: 0; text-align: left; margin: 0; }
 p.kids { text-indent: 0; text-align: center; font-size: 1.3em; }
 p.break { text-indent: 0; text-align: center; margin: 1.2em 0; }
+p.sc-head { text-indent: 0; font-family: sans-serif; font-weight: bold; background: #eee; padding: 0.2em 0.4em; margin-top: 1.4em; }
+p.sc-act { text-indent: 0; }
+p.sc-dlg { text-indent: -5em; padding-left: 5em; }
+p.sc-trans { text-indent: 0; text-align: right; font-family: sans-serif; font-weight: bold; }
 blockquote { margin: 1em 1.5em; color: #444; font-family: sans-serif; }
 .chapno { color: #888; font-size: 0.8em; margin-top: 3em; }
 .title { text-align: center; margin-top: 30%; }
@@ -46,7 +50,29 @@ def _page(title: str, body: str) -> str:
 </html>"""
 
 
+def _screenplay_html(content: str) -> str:
+    from .screenplay import parse
+
+    out = []
+    for b in parse(content):
+        t = b["type"]
+        if t == "scene":
+            out.append(f'<p class="sc-head">{_x(b["raw"])}</p>')
+        elif t == "action":
+            out.append(f'<p class="sc-act">{"(" + _x(b["text"]) + ")" if b.get("short") else _x(b["text"])}</p>')
+        elif t == "dialogue":
+            paren = f"({_x(b['paren'])}) " if b["paren"] else ""
+            out.append(f'<p class="sc-dlg"><b>{_x(b["name"])}</b>&#160;&#160;{paren}{_x(b["text"])}</p>')
+        elif t == "narration":
+            out.append(f'<p class="sc-dlg"><b>NA</b>&#160;&#160;{_x(b["text"])}</p>')
+        else:
+            out.append(f'<p class="sc-trans">{_x(b["text"])}</p>')
+    return "\n".join(out)
+
+
 def _content_html(content: str, genre: str) -> str:
+    if genre == "screenplay":
+        return _screenplay_html(content)
     out = []
     poem = genre == "poetry"
     kids = genre == "children"
@@ -79,7 +105,7 @@ def build_epub(proj: dict, out_path: Path, cover_png: str | None) -> dict:
     genre = proj["genre"]
     book_id = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, proj['id'])}"
     modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    unit = "부" if genre == "poetry" else "장"
+    unit = {"poetry": "부", "screenplay": "화"}.get(genre, "장")
     chapters = store.ordered_chapters(proj)
 
     files: list[tuple[str, str, str]] = []  # (id, href, media-type)

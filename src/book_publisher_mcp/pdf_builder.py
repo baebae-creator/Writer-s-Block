@@ -116,6 +116,14 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
         "subtitle": ParagraphStyle("subtitle", fontName=body_font, fontSize=11 * scale, leading=16 * scale, alignment=TA_CENTER),
         "author": ParagraphStyle("author", fontName=body_font, fontSize=12 * scale, leading=16 * scale, alignment=TA_CENTER),
         "small": ParagraphStyle("small", fontName="Gothic", fontSize=7.5 * scale, leading=12 * scale),
+        "sc_head": ParagraphStyle("sc_head", fontName="Gothic-Bold", fontSize=base_size * 1.02, leading=base_size * 1.6,
+                                  spaceBefore=base_size * 1.4, spaceAfter=base_size * 0.5, backColor="#EFEFEF", borderPadding=(3, 4, 3, 4)),
+        "sc_action": ParagraphStyle("sc_action", fontName=body_font, fontSize=base_size, leading=base_size * 1.7, spaceAfter=base_size * 0.4),
+        "sc_dialogue": ParagraphStyle("sc_dialogue", fontName=body_font, fontSize=base_size, leading=base_size * 1.65,
+                                      leftIndent=base_size * 5.5, firstLineIndent=-base_size * 5.5, spaceAfter=base_size * 0.3),
+        "sc_na": ParagraphStyle("sc_na", fontName="Gothic", fontSize=base_size * 0.95, leading=base_size * 1.65,
+                                leftIndent=base_size * 5.5, firstLineIndent=-base_size * 5.5, textColor="#444444", spaceAfter=base_size * 0.3),
+        "sc_trans": ParagraphStyle("sc_trans", fontName="Gothic-Bold", fontSize=base_size * 0.9, alignment=2, spaceAfter=base_size * 0.6),
         "tochead": ParagraphStyle("tochead", fontName=bold_font, fontSize=15 * scale, leading=20 * scale, spaceAfter=18 * scale),
     }
 
@@ -195,7 +203,7 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
     chapters = store.ordered_chapters(proj)
     if sample_chapters:
         chapters = chapters[:sample_chapters]
-    unit = "부" if genre == "poetry" else "장"
+    unit = {"poetry": "부", "screenplay": "화"}.get(genre, "장")
     for idx, (no, ch) in enumerate(chapters):
         if idx > 0:
             story.append(PageBreak())
@@ -212,7 +220,31 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
     return {"path": str(out_path), "pages": doc.page, "trim_mm": (tw, th)}
 
 
+def _screenplay_flowables(content: str, S: dict) -> list:
+    from .screenplay import parse
+
+    out: list = []
+    for b in parse(content):
+        t = b["type"]
+        if t == "scene":
+            out.append(Paragraph(_inline(b["raw"]), S["sc_head"]))
+        elif t == "action":
+            txt = _inline(b["text"])
+            out.append(Paragraph(f"({txt})" if b.get("short") else txt, S["sc_action"]))
+        elif t == "dialogue":
+            paren = f"({_inline(b['paren'])}) " if b["paren"] else ""
+            name = _inline(b["name"]) + (" (E)" if b.get("offscreen") else "")
+            out.append(Paragraph(f"<b>{name}</b>&nbsp;&nbsp;&nbsp;{paren}{_inline(b['text'])}", S["sc_dialogue"]))
+        elif t == "narration":
+            out.append(Paragraph(f"<b>NA</b>&nbsp;&nbsp;&nbsp;{_inline(b['text'])}", S["sc_na"]))
+        elif t == "transition":
+            out.append(Paragraph(_inline(b["text"]), S["sc_trans"]))
+    return out
+
+
 def _content_flowables(content: str, genre: str, S: dict) -> list:
+    if genre == "screenplay":
+        return _screenplay_flowables(content, S)
     out: list = []
     lines = content.replace("\r\n", "\n").split("\n")
     poem_mode = genre == "poetry"
