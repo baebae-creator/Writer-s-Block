@@ -74,6 +74,12 @@ export default function Shelf() {
       ) : null}
       <Button
         variant="secondary"
+        label="의견 보내기 · 오류 신고"
+        onPress={() => router.push('/feedback')}
+        style={{ marginTop: space.md }}
+      />
+      <Button
+        variant="secondary"
         label="로그아웃"
         style={{ marginTop: space.xl }}
         onPress={() => supabase.auth.signOut()}
