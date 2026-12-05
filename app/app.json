@@ -47,6 +47,12 @@
     "scheme": "gyeongheom",
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "dfac42bf-1d85-4ec8-b01d-0c1d979fb307"
+      }
+    },
+    "owner": "baebae-creator"
   }
 }
