@@ -21,6 +21,7 @@
 - AI가 만든 결과물은 반드시 src/lib/style.ts의 logGeneration으로 기록하고, 저자 반응은 updateOutcome으로 남긴다.
 
 - 새 테이블·뷰를 만들면 마이그레이션에 grant를 함께 쓴다. 이 프로젝트는 API 권한이 자동으로 붙지 않는다(0010_api_grants.sql 참고).
+- 저자 문장 비율(chapters.author_retention → books.author_share)은 서버 트리거가 ai_generations 기록으로 계산한다. 앱이 보내는 값은 덮어쓴다(0017).
 - 읽기 권한(구독·무료 체험권·1장 미리보기)은 앱이 아니라 DB(RLS)가 판단한다. 앱은 public.reading_access()로 상태만 보여 준다.
 
 ## 금지
