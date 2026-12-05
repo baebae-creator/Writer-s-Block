@@ -40,3 +40,6 @@ yarn-error.*
 /ios
 /android
 .env
+
+# 구글 플레이 제출용 서비스 계정 키(비밀)
+google-play-service-account.json

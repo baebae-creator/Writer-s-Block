@@ -2,6 +2,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../components/BookCover';
+import { ReportButton } from '../../components/ReportButton';
 import { Button, Card, Chip, ErrorText, Field, Loading, Screen } from '../../components/ui';
 import { canReadAll, unlockWithFreePass, useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
@@ -129,6 +130,11 @@ export default function LibraryBook() {
         {Math.round(Number(book.author_share) * 100)}%
       </Text>
       {book.logline ? <Text style={[type.body, { marginBottom: space.lg }]}>{book.logline}</Text> : null}
+      {!isAuthor ? (
+        <View style={{ alignItems: 'flex-end', marginBottom: space.md }}>
+          <ReportButton bookId={id} label="이 책 신고" />
+        </View>
+      ) : null}
 
       {toc.length ? (
         <Button
@@ -186,6 +192,11 @@ export default function LibraryBook() {
             {'★'.repeat(r.rating)} · {r.profiles?.nickname ?? '독자'}
           </Text>
           {r.comment ? <Text style={[type.body, { marginTop: space.xs }]}>{r.comment}</Text> : null}
+          {r.user_id !== session?.user.id ? (
+            <View style={{ marginTop: space.xs }}>
+              <ReportButton reviewId={r.id} />
+            </View>
+          ) : null}
         </Card>
       ))}
     </Screen>

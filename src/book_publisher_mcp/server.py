@@ -1085,6 +1085,16 @@ def _register_routes() -> None:
         except cloud_export.ExportError as e:
             return JSONResponse({"error": str(e)}, status_code=e.status, headers=cors)
 
+    # ---- 경험서재 앱 공개 문서(스토어 등록용 주소)
+    @mcp.custom_route("/legal/{name}", methods=["GET"])
+    async def legal_page(request: Request):
+        from . import legal_pages
+
+        try:
+            return HTMLResponse(legal_pages.render(request.path_params["name"]))
+        except ValueError as e:
+            return PlainTextResponse(str(e), status_code=404)
+
     @mcp.custom_route("/health", methods=["GET"])
     async def health(request: Request):
         return JSONResponse({"ok": True})

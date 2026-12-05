@@ -78,6 +78,12 @@ export default function Shelf() {
         style={{ marginTop: space.xl }}
         onPress={() => supabase.auth.signOut()}
       />
+      <Text
+        onPress={() => router.push('/delete-account')}
+        style={[type.small, { marginTop: space.lg, textAlign: 'center', textDecorationLine: 'underline' }]}
+      >
+        계정 삭제
+      </Text>
     </Screen>
   );
 }

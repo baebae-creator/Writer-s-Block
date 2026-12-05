@@ -20,6 +20,10 @@ services:
         value: https://zmqxjaqiugnsqllqwcps.supabase.co
       - key: SUPABASE_PUBLISHABLE_KEY   # 공개(publishable) 키. 비밀(service_role) 키는 넣지 않는다
         value: sb_publishable_YY9sJsiDQL0qYBUwZx5o2Q_76ylShVt
+      - key: LEGAL_OWNER_NAME           # 개인정보 처리방침의 보호책임자 이름
+        sync: false
+      - key: LEGAL_CONTACT_EMAIL        # 처리방침·약관·계정 삭제 안내에 표시할 연락 이메일
+        sync: false
       - key: EXPORT_ALLOW_ORIGIN        # 웹 버전 앱 주소로 좁히려면 입력(기본 *)
         value: "*"
     # disk:

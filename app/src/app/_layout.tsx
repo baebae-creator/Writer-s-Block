@@ -62,6 +62,7 @@ function RootStack() {
         <Stack.Screen name="library/[id]" options={{ title: '' }} />
         <Stack.Screen name="read/[id]/[no]" options={{ title: '' }} />
         <Stack.Screen name="subscribe" options={{ title: '구독', presentation: 'modal' }} />
+        <Stack.Screen name="delete-account" options={{ title: '계정 삭제' }} />
       </Stack.Protected>
       {/* 로그인하지 않은 사람만 보는 화면 */}
       <Stack.Protected guard={!session}>

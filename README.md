@@ -100,6 +100,10 @@
 - **앱 설정:** 앱의 `.env`에 `EXPO_PUBLIC_EXPORT_URL=https://<배포 주소>`를 넣습니다.
 - **테스트:** `python tests/test_cloud_export.py`
 
+## 1-6. 경험서재 공개 문서 (`/legal/privacy`, `/legal/terms`, `/legal/delete-account`)
+
+스토어 등록에 필요한 개인정보 처리방침·이용약관·계정 삭제 안내를 웹 페이지로 보여 줍니다. 원본은 `src/book_publisher_mcp/legal/*.md`이고, 운영자 이름과 연락처는 환경 변수 `LEGAL_OWNER_NAME`, `LEGAL_CONTACT_EMAIL`로 채웁니다.
+
 ## 2. 도구 41개
 
 | 단계 | 도구 | 하는 일 |
