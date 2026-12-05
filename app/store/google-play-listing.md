@@ -13,7 +13,7 @@ Play Console → 앱 만들기 → 아래 내용을 그대로 붙여 넣는다.
 | 카테고리 | 도서/참고자료 |
 | 태그 | 글쓰기, 전자책, 자서전, 에세이, 독서 |
 | 연락처 이메일 | [연락 이메일] |
-| 개인정보 처리방침 | https://<출판 서버 주소>/legal/privacy |
+| 개인정보 처리방침 | https://book-publisher-mcp.onrender.com/legal/privacy |
 | 패키지 이름 | com.baebae.gyeongheomseojae |
 
 ## 2. 간단한 설명 (80자 이내)
@@ -52,8 +52,8 @@ Play Console → 앱 만들기 → 아래 내용을 그대로 붙여 넣는다.
 · 구글 플레이 계정으로 결제되며, 기간이 끝나기 24시간 전까지 해지하지 않으면 자동 갱신됩니다.
 · 해지는 구글 플레이 → 결제 및 정기 결제에서 언제든 할 수 있습니다.
 
-이용약관: https://<출판 서버 주소>/legal/terms
-개인정보 처리방침: https://<출판 서버 주소>/legal/privacy
+이용약관: https://book-publisher-mcp.onrender.com/legal/terms
+개인정보 처리방침: https://book-publisher-mcp.onrender.com/legal/privacy
 
 ## 4. 그래픽
 
@@ -76,7 +76,7 @@ Play Console → 앱 만들기 → 아래 내용을 그대로 붙여 넣는다.
 | 정부 앱 | 아니요 |
 | 금융 기능 | 없음 |
 | 건강 앱 | 아니요 |
-| 계정 삭제 | 앱 안: 내 책장 → 계정 삭제 / 웹: https://<출판 서버 주소>/legal/delete-account |
+| 계정 삭제 | 앱 안: 내 책장 → 계정 삭제 / 웹: https://book-publisher-mcp.onrender.com/legal/delete-account |
 
 ## 6. 데이터 보안 양식
 
