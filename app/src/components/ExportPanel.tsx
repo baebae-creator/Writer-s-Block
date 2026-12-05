@@ -1,0 +1,54 @@
+import * as WebBrowser from 'expo-web-browser';
+import { useState } from 'react';
+import { Text, View } from 'react-native';
+import { exportBook, type ExportResult } from '../lib/exportFiles';
+import { space, type } from '../lib/theme';
+import { Button, Card, ErrorText } from './ui';
+
+const LABEL = { pdf: 'PDF (전자책)', epub: 'EPUB (전자책 서점용)', cover: '표지 이미지 (PNG)' } as const;
+
+// 책 파일 받기: 출판 MCP 엔진으로 표지·PDF·EPUB을 만든다. 링크는 1시간 동안 유효하다.
+export function ExportPanel({ bookId }: { bookId: string }) {
+  const [res, setRes] = useState<ExportResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setRes(await exportBook(bookId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card>
+      <Text style={type.label}>파일로 받기</Text>
+      <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+        표지·판권면·차례가 들어간 PDF와 EPUB을 만듭니다. 투고하거나 전자책 서점에 올릴 때 씁니다.
+      </Text>
+      {res ? (
+        <View>
+          {(Object.keys(LABEL) as (keyof typeof LABEL)[]).map((k) =>
+            res.files[k] ? (
+              <Button
+                key={k}
+                variant="secondary"
+                label={`${LABEL[k]}${res.files[k]?.pages ? ` · ${res.files[k]?.pages}쪽` : ''} 열기`}
+                onPress={() => WebBrowser.openBrowserAsync(res.files[k]!.url)}
+                style={{ marginBottom: space.sm }}
+              />
+            ) : null,
+          )}
+          <Text style={type.small}>링크는 1시간 동안 열립니다. 글을 고쳤다면 다시 만들어 주세요.</Text>
+        </View>
+      ) : null}
+      <ErrorText message={error} />
+      <Button label={res ? '다시 만들기' : 'PDF · EPUB 만들기'} onPress={run} loading={busy} style={{ marginTop: space.sm }} />
+    </Card>
+  );
+}

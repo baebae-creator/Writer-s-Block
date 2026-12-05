@@ -1053,6 +1053,38 @@ def _register_routes() -> None:
     async def root(request: Request):
         return RedirectResponse("/library")
 
+    # ---- 경험서재 앱 연동: 앱 로그인 토큰으로 책 파일(PDF·EPUB·표지) 만들기
+    cors = {
+        "Access-Control-Allow-Origin": os.environ.get("EXPORT_ALLOW_ORIGIN", "*"),
+        "Access-Control-Allow-Headers": "authorization, content-type",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+    }
+
+    @mcp.custom_route("/api/export", methods=["POST", "OPTIONS"])
+    async def api_export(request: Request):
+        from starlette.concurrency import run_in_threadpool
+
+        from . import cloud_export
+
+        if request.method == "OPTIONS":
+            return PlainTextResponse("ok", headers=cors)
+        auth = request.headers.get("authorization", "")
+        if not auth.lower().startswith("bearer "):
+            return JSONResponse({"error": "로그인이 필요합니다."}, status_code=401, headers=cors)
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"error": "잘못된 요청입니다."}, status_code=400, headers=cors)
+        book_id = str(body.get("book_id") or "")
+        if len(book_id) != 36:
+            return JSONResponse({"error": "book_id가 필요합니다."}, status_code=400, headers=cors)
+        try:
+            res = await run_in_threadpool(cloud_export.export_book, auth[7:], book_id,
+                                          body.get("formats"), body.get("trim") or "ebook")
+            return JSONResponse(res, headers=cors)
+        except cloud_export.ExportError as e:
+            return JSONResponse({"error": str(e)}, status_code=e.status, headers=cors)
+
     @mcp.custom_route("/health", methods=["GET"])
     async def health(request: Request):
         return JSONResponse({"ok": True})

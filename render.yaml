@@ -1,16 +1,28 @@
 # Render 블루프린트: 대시보드에서 New → Blueprint → 이 저장소 선택하면 자동 설정
+#
+# 기본은 무료(free) 인스턴스입니다.
+# - 경험서재 앱의 "PDF·EPUB 만들기"(/api/export)는 파일을 Supabase에 올리므로 무료로 충분합니다.
+# - 무료 인스턴스는 15분 동안 요청이 없으면 잠들고, 깨어나는 데 30초쯤 걸립니다.
+# - MCP 자체의 공개 서재(/library)와 프로젝트를 서버에 오래 보관하려면 유료(starter, 월 7달러)로 바꾸고
+#   아래 disk 주석을 풀어 BOOK_MCP_HOME을 /data로 바꾸세요. 무료에서는 재시작 시 서버 파일이 지워집니다.
 services:
   - type: web
     name: book-publisher-mcp
     runtime: docker
-    plan: starter            # 영구 디스크는 유료 인스턴스에서만 가능
+    plan: free
     healthCheckPath: /health
     envVars:
       - key: BOOK_MCP_HOME
-        value: /data
+        value: /tmp/book-data
       - key: PUBLIC_BASE_URL   # 배포 후 https://<서비스명>.onrender.com 입력
         sync: false
-    disk:
-      name: book-data
-      mountPath: /data
-      sizeGB: 1
+      - key: SUPABASE_URL      # 경험서재 Supabase (공개 주소)
+        value: https://zmqxjaqiugnsqllqwcps.supabase.co
+      - key: SUPABASE_PUBLISHABLE_KEY   # 공개(publishable) 키. 비밀(service_role) 키는 넣지 않는다
+        value: sb_publishable_YY9sJsiDQL0qYBUwZx5o2Q_76ylShVt
+      - key: EXPORT_ALLOW_ORIGIN        # 웹 버전 앱 주소로 좁히려면 입력(기본 *)
+        value: "*"
+    # disk:
+    #   name: book-data
+    #   mountPath: /data
+    #   sizeGB: 1

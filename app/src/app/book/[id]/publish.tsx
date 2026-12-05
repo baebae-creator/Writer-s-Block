@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../../components/BookCover';
+import { ExportPanel } from '../../../components/ExportPanel';
 import { Button, Card, ErrorText, Loading, Screen, Title } from '../../../components/ui';
 import type { CoverStyle } from '../../../lib/genreData';
 import { supabase } from '../../../lib/supabase';
@@ -106,6 +107,8 @@ export default function Publish() {
           </Text>
         ))}
       </Card>
+
+      {written.length ? <ExportPanel bookId={id} /> : null}
 
       {published ? (
         <Button variant="secondary" label="서재에서 내리기" onPress={unpublish} loading={busy} />

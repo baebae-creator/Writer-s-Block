@@ -89,6 +89,17 @@
   - `style_prompt_stats`로 프롬프트별 채택률과 저자 몫을 비교할 수 있습니다.
   - 기록은 `<BOOK_MCP_HOME>/style/generations.jsonl`에 쌓입니다.
 
+## 1-5. 경험서재 앱 연동: PDF·EPUB 만들기 (`POST /api/export`)
+
+- **무엇:** 경험서재 앱(Supabase)에 저장된 책을 출판 MCP 엔진으로 표지 PNG·PDF·EPUB으로 만듭니다.
+- **보관:** 만든 파일은 저자 전용 비공개 저장소(`exports/<사용자 id>/<책 id>/`)에 올리고, 1시간짜리 링크를 돌려줍니다.
+- **권한:** 앱의 로그인 토큰으로만 동작합니다. 비밀 키 없이 RLS가 그대로 적용되어, 저자 본인만 자기 책의 파일을 만들 수 있습니다.
+- **요청 예시:**
+  - 헤더: `Authorization: Bearer <앱 로그인 토큰>`
+  - 본문: `{"book_id": "...", "formats": ["pdf","epub","cover"], "trim": "ebook"}`
+- **앱 설정:** 앱의 `.env`에 `EXPO_PUBLIC_EXPORT_URL=https://<배포 주소>`를 넣습니다.
+- **테스트:** `python tests/test_cloud_export.py`
+
 ## 2. 도구 41개
 
 | 단계 | 도구 | 하는 일 |
