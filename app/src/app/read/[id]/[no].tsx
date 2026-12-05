@@ -110,7 +110,9 @@ export default function Reader() {
       {book?.title ? <Text style={[type.small, { marginTop: space.lg }]}>{book.title}</Text> : null}
 
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: book?.title ? space.xs : space.lg }}>
-        <Text style={type.small}>{ch.no}장</Text>
+        <Text style={type.small}>
+          {ch.title === '목차' ? '목차' : /^제\d+부\s*·/.test(ch.title) ? '' : `${ch.no}장`}
+        </Text>
         {mine && !editing ? (
           <Pressable
             accessibilityRole="button"

@@ -63,6 +63,7 @@ function RootStack() {
         <Stack.Screen name="book/[id]/write/[no]" options={{ title: '쓰기' }} />
         <Stack.Screen name="book/[id]/cover" options={{ title: '표지' }} />
         <Stack.Screen name="book/[id]/publish" options={{ title: '완성 · 공개' }} />
+        <Stack.Screen name="compile" options={{ title: '합본 만들기' }} />
         <Stack.Screen name="library/[id]" options={{ title: '' }} />
         <Stack.Screen name="read/[id]/[no]" options={{ title: '', headerLeft: () => <BackButton /> }} />
         <Stack.Screen name="subscribe" options={{ title: '구독', presentation: 'modal' }} />

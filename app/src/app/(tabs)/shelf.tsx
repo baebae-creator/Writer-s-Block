@@ -90,6 +90,13 @@ export default function Shelf() {
           </Pressable>
         </Link>
       ))}
+      {books && books.length >= 2 ? (
+        <Button
+          label="📚 여러 작품 묶어 책 만들기"
+          onPress={() => router.push('/compile')}
+          style={{ marginTop: space.lg }}
+        />
+      ) : null}
       {access ? (
         <Card style={{ marginTop: space.xl }}>
           <Text style={type.label}>{access.subscribed ? '서재 구독 중' : '무료 체험'}</Text>

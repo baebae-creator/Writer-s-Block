@@ -144,6 +144,13 @@ export default function Interview() {
 
       <ErrorText message={error} />
       <Button label="저장하고 다음 질문" onPress={save} loading={busy} />
+      {/* 질문을 건너뛰다 막혀도 화면에 갇히지 않게: 언제나 나갈 수 있는 길을 둔다. */}
+      <Button
+        variant="secondary"
+        label="나가기 · 책으로 돌아가기"
+        style={{ marginTop: space.md }}
+        onPress={() => (router.canGoBack() ? router.back() : router.replace({ pathname: '/book/[id]', params: { id } }))}
+      />
       {step.ai === 'off' ? (
         <Text style={[type.small, { marginTop: space.md }]}>지금은 기본 질문만 나옵니다. (AI 꼬리 질문 꺼짐)</Text>
       ) : null}
