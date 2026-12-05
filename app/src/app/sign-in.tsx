@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Text, View } from 'react-native';
 import { Button, ErrorText, Field, Screen, Title } from '../components/ui';
+import { EXPORT_URL } from '../lib/exportFiles';
 import { supabase } from '../lib/supabase';
 import { space, type } from '../lib/theme';
 
@@ -13,6 +14,20 @@ export default function SignIn() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // 비밀번호 찾기: 재설정 메일을 보내고, 메일 링크는 출판 서버의 /auth/reset 페이지에서 새 비밀번호를 받는다
+  const resetPassword = async () => {
+    setError(null);
+    setNotice(null);
+    if (!email.includes('@')) return setError('가입한 이메일을 먼저 입력해 주세요.');
+    setBusy(true);
+    const { error: e } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      ...(EXPORT_URL ? { redirectTo: `${EXPORT_URL}/auth/reset` } : {}),
+    });
+    setBusy(false);
+    if (e) return setError(e.message);
+    setNotice('비밀번호 재설정 메일을 보냈습니다. 메일의 링크에서 새 비밀번호를 정한 뒤 로그인해 주세요.');
+  };
 
   const submit = async () => {
     setError(null);
@@ -30,7 +45,11 @@ export default function SignIn() {
         const { data, error: e } = await supabase.auth.signUp({
           email: email.trim(),
           password,
-          options: { data: { nickname: nickname.trim() || email.split('@')[0] } },
+          options: {
+            data: { nickname: nickname.trim() || email.split('@')[0] },
+            // 확인 메일 링크가 열릴 페이지(출판 서버). 서버 주소가 없으면 Supabase 기본값을 쓴다.
+            ...(EXPORT_URL ? { emailRedirectTo: `${EXPORT_URL}/auth/confirmed` } : {}),
+          },
         });
         if (e) throw e;
         if (!data.session) setNotice('확인 메일을 보냈습니다. 메일의 링크를 누른 뒤 로그인해 주세요.');
@@ -70,6 +89,11 @@ export default function SignIn() {
       <ErrorText message={error} />
       {notice ? <Text style={[type.small, { marginBottom: space.md }]}>{notice}</Text> : null}
       <Button label={mode === 'in' ? '로그인' : '가입하기'} onPress={submit} loading={busy} />
+      {mode === 'in' ? (
+        <Text onPress={resetPassword} style={[type.small, { textAlign: 'center', marginTop: space.md, textDecorationLine: 'underline' }]}>
+          비밀번호를 잊었어요
+        </Text>
+      ) : null}
       <Button
         variant="secondary"
         style={{ marginTop: space.md }}

@@ -1085,6 +1085,19 @@ def _register_routes() -> None:
         except cloud_export.ExportError as e:
             return JSONResponse({"error": str(e)}, status_code=e.status, headers=cors)
 
+    # ---- 경험서재 앱 로그인 보조 페이지(가입 확인·비밀번호 재설정 메일 링크가 열리는 곳)
+    @mcp.custom_route("/auth/confirmed", methods=["GET"])
+    async def auth_confirmed(request: Request):
+        from . import auth_pages
+
+        return HTMLResponse(auth_pages.confirmed())
+
+    @mcp.custom_route("/auth/reset", methods=["GET"])
+    async def auth_reset(request: Request):
+        from . import auth_pages
+
+        return HTMLResponse(auth_pages.reset(), headers={"Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+
     # ---- 경험서재 앱 공개 문서(스토어 등록용 주소)
     @mcp.custom_route("/legal/{name}", methods=["GET"])
     async def legal_page(request: Request):

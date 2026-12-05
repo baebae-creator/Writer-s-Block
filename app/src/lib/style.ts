@@ -57,8 +57,9 @@ export async function fetchStyleRefs(opts: {
   const query = opts.query?.trim();
   if (query) {
     // 이름 또는 기법 태그로 찾는다
-    const safe = query.replace(/[,()%]/g, ' ');
-    q = q.or(`author_name.ilike.%${safe}%,technique_tags.cs.{${safe}}`);
+    // PostgREST 필터 문법을 깨는 문자(쉼표·괄호·따옴표 등)는 지우고, 배열 값은 따옴표로 감싼다(공백 있는 기법명 대비)
+    const safe = query.replace(/[,()%"\\{}*]/g, ' ').trim();
+    if (safe) q = q.or(`author_name.ilike.*${safe}*,technique_tags.cs.{"${safe}"}`);
   }
   const { data, error } = await q;
   if (error) throw error;

@@ -104,6 +104,10 @@
 
 스토어 등록에 필요한 개인정보 처리방침·이용약관·계정 삭제 안내를 웹 페이지로 보여 줍니다. 원본은 `src/book_publisher_mcp/legal/*.md`이고, 운영자 이름과 연락처는 환경 변수 `LEGAL_OWNER_NAME`, `LEGAL_CONTACT_EMAIL`로 채웁니다.
 
+## 1-7. 경험서재 로그인 보조 페이지 (`/auth/confirmed`, `/auth/reset`)
+
+가입 확인 메일과 비밀번호 재설정 메일의 링크가 열리는 페이지입니다. Supabase 대시보드 → Authentication → URL Configuration의 Redirect URLs에 `https://<배포 주소>/auth/*`를 추가하세요.
+
 ## 2. 도구 41개
 
 | 단계 | 도구 | 하는 일 |
