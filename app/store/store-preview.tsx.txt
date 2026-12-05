@@ -1,0 +1,186 @@
+// 스토어 스크린샷용 임시 화면(실제 컴포넌트 + 예시 데이터). 캡처 후 삭제한다.
+import { Stack, useLocalSearchParams } from 'expo-router';
+import { Text, View } from 'react-native';
+import { BookCover } from '../components/BookCover';
+import { Button, Card, Chip, Field, Screen, Title } from '../components/ui';
+import { GENRES } from '../lib/genres';
+import { colors, fonts, radius, space, type } from '../lib/theme';
+
+function Tabs({ on }: { on: 0 | 1 | 2 }) {
+  return (
+    <View style={{ flexDirection: 'row', borderTopWidth: 1, borderTopColor: colors.line, paddingVertical: 10, backgroundColor: colors.paper }}>
+      {['서재', '만들기', '내 책장'].map((t, i) => (
+        <Text key={t} style={{ flex: 1, textAlign: 'center', fontFamily: fonts.sansMedium, fontSize: 12, color: i === on ? colors.accent : colors.muted }}>
+          {t}
+        </Text>
+      ))}
+    </View>
+  );
+}
+
+function Create() {
+  return (
+    <Screen>
+      <Title sub="당신이 쓰고, AI는 당신의 문체에 맞춰 돕습니다">한 줄로 시작</Title>
+      <Text style={[type.label, { marginBottom: space.sm }]}>어떤 책인가요?</Text>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+        {GENRES.map((g) => <Chip key={g.key} label={g.name} selected={g.key === 'essay'} />)}
+      </View>
+      <Text style={[type.small, { marginBottom: space.lg }]}>경험 한 장면에서 생각을 넓히는 글</Text>
+      <Field label="잊지 못하는 경험 한 줄" multiline value="파병지에서 처음 맞은 새해 아침, 아무도 말을 하지 않았다" />
+      <Button label="이 경험으로 책 시작하기" onPress={() => {}} />
+    </Screen>
+  );
+}
+
+function Style() {
+  const refs = [
+    ['1', '피천득', '90', '짧은 문장 · 회상 · 섬세한 관찰', true],
+    ['2', '법정', '85', '간결체 · 성찰 · 비움의 주제', false],
+    ['3', '김훈', '82', '단문 · 사물 묘사 · 감각어', true],
+    ['4', '이어령', '85', '지적 비유 · 문화 해석', false],
+  ] as const;
+  return (
+    <Screen>
+      <Title sub="에세이 · 파병지의 새해 아침">문체 정하기</Title>
+      <Card style={{ backgroundColor: colors.tint, borderColor: colors.tint }}>
+        <Text style={type.small}>가장 먼저 지키는 것은 당신의 문체입니다. 참고 작가는 이름을 흉내 내지 않고, 기법만 빌려 옵니다.</Text>
+      </Card>
+      <Card style={{ borderColor: colors.accent, borderWidth: 2 }}>
+        <Text style={type.label}>내 프롬프트 · 담백한 회상체 (v2)</Text>
+        <Text style={[type.small, { marginTop: space.xs }]}>문장은 짧게. 장면 하나로 시작하고, 결론은 독자에게 맡긴다.</Text>
+      </Card>
+      <Text style={[type.heading, { marginTop: space.md, marginBottom: space.sm }]}>기법을 빌릴 작가 (2/5)</Text>
+      <View style={{ flexDirection: 'row' }}>
+        <Chip label="국내 50" selected />
+        <Chip label="해외 50" />
+      </View>
+      {refs.map(([n, name, score, tags, on]) => (
+        <Card key={name} style={on ? { borderColor: colors.accent, borderWidth: 2 } : undefined}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+            <Text style={type.label}>{n}. {name}</Text>
+            <Text style={type.small}>{score}점</Text>
+          </View>
+          <Text style={[type.small, { marginTop: space.xs }]}>{tags}</Text>
+        </Card>
+      ))}
+    </Screen>
+  );
+}
+
+function Interview() {
+  return (
+    <Screen>
+      <Title sub="기억을 감각으로 되살려 글에 '현장감'을 만든다">장면 · 그날로 돌아가기</Title>
+      <View style={{ height: 6, backgroundColor: colors.line, borderRadius: radius.pill, marginBottom: space.xs }}>
+        <View style={{ height: 6, width: '38%', backgroundColor: colors.accent, borderRadius: radius.pill }} />
+      </View>
+      <Text style={[type.small, { marginBottom: space.lg }]}>8 / 20 · 생각나는 대로, 말하듯이 적어도 됩니다</Text>
+      <Card style={{ backgroundColor: colors.tint, borderColor: colors.tint }}>
+        <Text style={[type.small, { color: colors.accent }]}>방금 답에서 이어지는 질문</Text>
+        <Text style={[type.label, { marginVertical: space.sm }]}>‘아무도 말하지 않았다’고 하셨는데, 그 침묵 속에서 들린 소리가 있었나요?</Text>
+        <Field multiline value="갑판에 부딪히는 파도 소리, 누군가 컵을 내려놓는 소리." />
+      </Card>
+      <Card>
+        <Text style={[type.label, { marginBottom: space.sm }]}>그 자리에 있던 사람은 누구였고, 기억나는 말 한마디가 있나요?</Text>
+        <Field multiline value="" placeholder="" />
+      </Card>
+      <Button label="저장하고 다음 질문" onPress={() => {}} />
+    </Screen>
+  );
+}
+
+function Write() {
+  return (
+    <Screen>
+      <Title sub="침묵이 처음으로 무섭지 않았던 날">1장 · 새해 아침</Title>
+      <Field
+        multiline
+        style={{ minHeight: 250, lineHeight: 26 }}
+        value={'그날 아침 바다는 조용했다. 우리는 갑판에 줄지어 섰지만 아무도 새해 인사를 하지 않았다.\n\n누군가 컵을 내려놓는 소리가 났다. 나는 그 소리가 이상하게 오래 남았다.'}
+      />
+      <Text style={[type.small, { marginBottom: space.md }]}>1,240 / 2,500자 · 저자가 쓴 문장 100%</Text>
+      <View style={{ flexDirection: 'row' }}>
+        <Chip label="코치" selected />
+        <Chip label="이어쓰기" />
+        <Chip label="다듬기" />
+      </View>
+      <Card style={{ marginTop: space.sm }}>
+        <Text style={type.body}>컵 소리가 오래 남았다는 문장이 좋습니다. 그 소리가 왜 남았을까요? 그 순간 당신은 무엇을 참고 있었나요?</Text>
+      </Card>
+    </Screen>
+  );
+}
+
+function Library() {
+  const books = [
+    ['파병지의 새해 아침', 'classic', '#1F2A44', '#E8D9B5', '에세이 · 배영대', '아무도 말하지 않던 새해 아침', '4.8', '96'],
+    ['다 살 땐 안 산다', 'bold', '#111111', '#F5C518', '실용서 · 배영대', '사람들이 몰릴 때 나는 왜 기다렸나', '4.6', '91'],
+    ['진악산', 'poetry', '#FFFFFF', '#222222', '시 · 배재용', '고향 산을 오르며 쓴 시', '4.9', '100'],
+    ['바다 위의 일 년', 'gradient', '#1D4E89', '#E07A5F', '여행기 · 한서윤', '배 위에서 보낸 열두 달', '4.7', '93'],
+  ] as const;
+  return (
+    <Screen>
+      <Title sub="경험으로 쓴 짧은 책들">서재</Title>
+      {books.map(([t, st, a, b, meta, line, rate, share]) => (
+        <Card key={t} style={{ flexDirection: 'row' }}>
+          <BookCover title={t} style={st} primary={a} secondary={b} width={72} />
+          <View style={{ flex: 1, marginLeft: space.md }}>
+            <Text style={type.small}>{meta}</Text>
+            <Text style={[type.heading, { marginTop: space.xs }]}>{t}</Text>
+            <Text style={[type.small, { marginTop: space.xs }]}>{line}</Text>
+            <Text style={[type.small, { marginTop: space.xs }]}>★ {rate} · 저자 문장 {share}%</Text>
+          </View>
+        </Card>
+      ))}
+    </Screen>
+  );
+}
+
+function Read() {
+  const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };
+  return (
+    <Screen>
+      <Text style={[type.small, { marginTop: space.lg }]}>1장</Text>
+      <Text style={[type.title, { marginBottom: space.xl }]}>새해 아침</Text>
+      <Text style={[body, { marginBottom: space.lg }]}>그날 아침 바다는 조용했다. 우리는 갑판에 줄지어 섰지만 아무도 새해 인사를 하지 않았다.</Text>
+      <View style={{ borderLeftWidth: 2, borderLeftColor: colors.accent, paddingLeft: space.md, marginBottom: space.lg }}>
+        <Text style={[body, { color: colors.muted }]}>“올해도 무사히.” 누군가 그렇게만 말했다.</Text>
+      </View>
+      <Text style={[body, { marginBottom: space.lg }]}>누군가 컵을 내려놓는 소리가 났다. 나는 그 소리가 이상하게 오래 남았다. 두려움을 말하지 않아도 모두가 같은 것을 참고 있다는 걸, 그 소리가 알려 주었다.</Text>
+      <Text style={[type.small, { textAlign: 'center', marginVertical: space.lg }]}>* * *</Text>
+      <Text style={body}>돌아와서야 나는 그 침묵을 처음으로 글로 옮겼다.</Text>
+    </Screen>
+  );
+}
+
+function Cover() {
+  return (
+    <Screen>
+      <Title sub="서재에 꽂힐 모습입니다">표지</Title>
+      <View style={{ alignItems: 'center', marginBottom: space.xl }}>
+        <BookCover title="파병지의 새해 아침" subtitle="경험으로 쓴 짧은 책" author="배영대" style="classic" primary="#1F2A44" secondary="#E8D9B5" width={230} />
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+        {['여백', '클래식', '굵게', '세로쓰기', '그라데이션'].map((s) => <Chip key={s} label={s} selected={s === '클래식'} />)}
+      </View>
+      <Button label="표지 저장하고 완성하기" onPress={() => {}} style={{ marginTop: space.md }} />
+    </Screen>
+  );
+}
+
+const SCREENS = { create: [Create, 1], style: [Style, 1], interview: [Interview, 1], write: [Write, 1], cover: [Cover, 1], library: [Library, 0], read: [Read, -1] } as const;
+
+export default function StorePreview() {
+  const { s } = useLocalSearchParams<{ s: keyof typeof SCREENS }>();
+  const [Comp, tab] = SCREENS[s ?? 'create'] ?? SCREENS.create;
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.paper }}>
+      <Stack.Screen options={{ headerShown: false }} />
+      <View style={{ flex: 1 }}>
+        <Comp />
+      </View>
+      {tab >= 0 ? <Tabs on={tab as 0 | 1 | 2} /> : null}
+    </View>
+  );
+}
