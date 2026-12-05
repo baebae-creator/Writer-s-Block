@@ -1,17 +1,78 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { Button, ErrorText, Field, Screen, Title } from '../components/ui';
 import { EXPORT_URL } from '../lib/exportFiles';
+import { signInWithSocial, socialProviderLabel, type SocialProvider } from '../lib/socialAuth';
 import { supabase } from '../lib/supabase';
-import { space, type } from '../lib/theme';
+import { colors, fonts, radius, space, type } from '../lib/theme';
 
-// MVP 로그인: 이메일 + 비밀번호. (구글·애플 로그인은 스토어 출시 전에 추가)
+// 로그인: 이메일 + 비밀번호, 또는 구글·카카오·페이스북 계정
+const SOCIAL_STYLE: Record<
+  SocialProvider,
+  { background: string; text: string; border: string; icon: keyof typeof Ionicons.glyphMap }
+> = {
+  google: { background: colors.white, text: colors.ink, border: colors.line, icon: 'logo-google' },
+  kakao: { background: '#FEE500', text: '#191600', border: '#FEE500', icon: 'chatbubble' },
+  facebook: { background: '#1877F2', text: colors.white, border: '#1877F2', icon: 'logo-facebook' },
+};
+
+const SOCIAL_ORDER: SocialProvider[] = ['google', 'kakao', 'facebook'];
+
+function SocialButton({
+  provider,
+  loading,
+  disabled,
+  onPress,
+}: {
+  provider: SocialProvider;
+  loading: boolean;
+  disabled: boolean;
+  onPress: () => void;
+}) {
+  const look = SOCIAL_STYLE[provider];
+  const say = provider === 'facebook' ? '페이스북' : socialProviderLabel[provider];
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${say} 계정으로 로그인`}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => ({
+        minHeight: 48,
+        borderRadius: radius.md,
+        borderWidth: 1,
+        borderColor: look.border,
+        backgroundColor: look.background,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginBottom: space.sm,
+        opacity: disabled && !loading ? 0.5 : pressed ? 0.8 : 1,
+      })}
+    >
+      {loading ? (
+        <ActivityIndicator color={look.text} />
+      ) : (
+        <>
+          <Ionicons name={look.icon} size={18} color={look.text} style={{ marginRight: space.sm }} />
+          <Text style={{ fontFamily: fonts.sansMedium, fontSize: 15, color: look.text }}>
+            {say}로 계속하기
+          </Text>
+        </>
+      )}
+    </Pressable>
+  );
+}
+
 export default function SignIn() {
   const [mode, setMode] = useState<'in' | 'up'>('in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [nickname, setNickname] = useState('');
   const [busy, setBusy] = useState(false);
+  const [socialBusy, setSocialBusy] = useState<SocialProvider | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -61,6 +122,21 @@ export default function SignIn() {
     }
   };
 
+  const social = async (provider: SocialProvider) => {
+    setError(null);
+    setNotice(null);
+    setSocialBusy(provider);
+    try {
+      await signInWithSocial(provider);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : `${socialProviderLabel[provider]} 로그인에 실패했습니다.`);
+    } finally {
+      setSocialBusy(null);
+    }
+  };
+
+  const working = busy || socialBusy !== null;
+
   return (
     <Screen>
       <View style={{ marginTop: space.xxl * 2 }}>
@@ -88,17 +164,39 @@ export default function SignIn() {
       />
       <ErrorText message={error} />
       {notice ? <Text style={[type.small, { marginBottom: space.md }]}>{notice}</Text> : null}
-      <Button label={mode === 'in' ? '로그인' : '가입하기'} onPress={submit} loading={busy} />
+      <Button label={mode === 'in' ? '로그인' : '가입하기'} onPress={submit} loading={busy} disabled={socialBusy !== null} />
       {mode === 'in' ? (
         <Text onPress={resetPassword} style={[type.small, { textAlign: 'center', marginTop: space.md, textDecorationLine: 'underline' }]}>
           비밀번호를 잊었어요
         </Text>
       ) : null}
+
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: space.lg }}>
+        <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
+        <Text style={[type.small, { marginHorizontal: space.md }]}>또는</Text>
+        <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
+      </View>
+
+      {SOCIAL_ORDER.map((provider) => (
+        <SocialButton
+          key={provider}
+          provider={provider}
+          loading={socialBusy === provider}
+          disabled={working}
+          onPress={() => social(provider)}
+        />
+      ))}
+
       <Button
         variant="secondary"
         style={{ marginTop: space.md }}
         label={mode === 'in' ? '처음이에요 · 가입하기' : '이미 계정이 있어요 · 로그인'}
-        onPress={() => setMode(mode === 'in' ? 'up' : 'in')}
+        onPress={() => {
+          setError(null);
+          setNotice(null);
+          setMode(mode === 'in' ? 'up' : 'in');
+        }}
+        disabled={working}
       />
     </Screen>
   );
