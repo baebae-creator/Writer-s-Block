@@ -17,6 +17,13 @@ export default function Shelf() {
   const [books, setBooks] = useState<MyBook[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { access } = useAccess();
+  // 운영자 메뉴는 DB가 관리자로 확인한 계정에만 보인다(마이그레이션 0015 적용 전에는 항상 숨김)
+  const [isAdmin, setIsAdmin] = useState(false);
+  useFocusEffect(
+    useCallback(() => {
+      supabase.rpc('am_i_admin').then(({ data }) => setIsAdmin(data === true));
+    }, []),
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -71,6 +78,9 @@ export default function Shelf() {
             style={{ marginTop: space.md }}
           />
         </Card>
+      ) : null}
+      {isAdmin ? (
+        <Button label="운영 화면" onPress={() => router.push('/admin')} style={{ marginTop: space.md }} />
       ) : null}
       <Button
         variant="secondary"
