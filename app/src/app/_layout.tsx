@@ -9,6 +9,7 @@ import { SplashScreen, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '../lib/auth';
+import { initPurchases } from '../lib/purchases';
 import { colors, fonts } from '../lib/theme';
 
 SplashScreen.preventAutoHideAsync();
@@ -27,6 +28,12 @@ function RootStack() {
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();
   }, [ready]);
+
+  // 결제 계정을 로그인 사용자와 연결(로그아웃하면 해제)
+  const userId = session?.user.id ?? null;
+  useEffect(() => {
+    initPurchases(userId);
+  }, [userId]);
 
   if (!ready) return null;
 
@@ -54,6 +61,7 @@ function RootStack() {
         <Stack.Screen name="book/[id]/publish" options={{ title: '완성 · 공개' }} />
         <Stack.Screen name="library/[id]" options={{ title: '' }} />
         <Stack.Screen name="read/[id]/[no]" options={{ title: '' }} />
+        <Stack.Screen name="subscribe" options={{ title: '구독', presentation: 'modal' }} />
       </Stack.Protected>
       {/* 로그인하지 않은 사람만 보는 화면 */}
       <Stack.Protected guard={!session}>

@@ -15,27 +15,47 @@ export default function Reader() {
   const [ch, setCh] = useState<Ch | null>(null);
   const [nextNo, setNextNo] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
 
   useEffect(() => {
     (async () => {
       const n = Number(no);
-      const [{ data, error: e }, { data: next }] = await Promise.all([
+      // 차례(books.toc)는 누구나 볼 수 있고, 본문은 권한(1장 무료·체험권·구독)이 있을 때만 DB가 내준다
+      const [{ data, error: e }, { data: b }] = await Promise.all([
         supabase.from('chapters').select('no,title,content').eq('book_id', id).eq('no', n).maybeSingle(),
-        supabase.from('chapters').select('no').eq('book_id', id).gt('no', n).order('no').limit(1).maybeSingle(),
+        supabase.from('books').select('toc').eq('id', id).single(),
       ]);
+      const toc = ((b?.toc ?? []) as { no: number }[]).map((t) => t.no);
+      const next = toc.find((x) => x > n) ?? null;
       if (e) return setError(e.message);
-      if (!data) return setError('이 장은 공개 범위 밖이거나 없는 장입니다.');
+      if (!data) {
+        if (toc.includes(n)) setLocked(true);
+        else setError('없는 장입니다.');
+        return;
+      }
       setCh(data as Ch);
-      setNextNo(next?.no ?? null);
+      setNextNo(next);
       if (session) {
         await supabase.from('reading_progress').upsert(
-          { user_id: session.user.id, book_id: id, chapter_no: n, finished: !next, updated_at: new Date().toISOString() },
+          { user_id: session.user.id, book_id: id, chapter_no: n, finished: next === null, updated_at: new Date().toISOString() },
           { onConflict: 'user_id,book_id' },
         );
       }
     })();
   }, [id, no, session]);
 
+  if (locked) {
+    return (
+      <Screen>
+        <Text style={[type.title, { marginTop: space.xl }]}>여기부터는 구독 또는 무료 체험으로</Text>
+        <Text style={[type.body, { marginVertical: space.lg }]}>
+          1장은 누구나 무료입니다. 이 책을 끝까지 읽으려면 무료 체험(30일마다 책 3권)이나 구독을 이용해 주세요.
+        </Text>
+        <Button label="책 소개로 돌아가 무료 체험 쓰기" onPress={() => router.replace({ pathname: '/library/[id]', params: { id } })} />
+        <Button variant="secondary" label="구독하기 · 월 3,000원" onPress={() => router.push('/subscribe')} style={{ marginTop: space.md }} />
+      </Screen>
+    );
+  }
   if (!ch) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
   const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };

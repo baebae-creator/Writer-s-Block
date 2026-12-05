@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../components/BookCover';
 import { Button, Card, Chip, ErrorText, Field, Loading, Screen } from '../../components/ui';
+import { canReadAll, unlockWithFreePass, useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import type { CoverStyle } from '../../lib/genreData';
 import { genreName } from '../../lib/genres';
@@ -31,7 +32,10 @@ export default function LibraryBook() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { session } = useAuth();
   const [book, setBook] = useState<LibBook | null>(null);
-  const [toc, setToc] = useState<{ no: number; title: string }[]>([]);
+  const [toc, setToc] = useState<{ no: number; title: string; chars: number }[]>([]);
+  const [authorId, setAuthorId] = useState<string | null>(null);
+  const { access, reload: reloadAccess } = useAccess();
+  const [unlocking, setUnlocking] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [rating, setRating] = useState(5);
@@ -41,7 +45,7 @@ export default function LibraryBook() {
   const load = useCallback(async () => {
     const [{ data: b, error: e }, { data: chs }, { data: rv }, { data: pr }] = await Promise.all([
       supabase.from('library_books').select('*').eq('id', id).single(),
-      supabase.from('chapters').select('no,title').eq('book_id', id).order('no'),
+      supabase.from('books').select('toc,author_id').eq('id', id).single(),
       supabase
         .from('reviews')
         .select('id,user_id,rating,comment,profiles(nickname)')
@@ -54,7 +58,8 @@ export default function LibraryBook() {
     ]);
     if (e || !b) return setError(e?.message ?? '책을 찾을 수 없습니다.');
     setBook(b as LibBook);
-    setToc(chs ?? []);
+    setToc((chs?.toc ?? []) as { no: number; title: string; chars: number }[]);
+    setAuthorId(chs?.author_id ?? null);
     setReviews((rv ?? []) as unknown as Review[]);
     setProgress(pr?.chapter_no ?? null);
     const mine = (rv ?? []).find((r) => r.user_id === session?.user.id);
@@ -83,7 +88,27 @@ export default function LibraryBook() {
   };
 
   if (!book) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
-  const read = (no: number) => router.push({ pathname: '/read/[id]/[no]', params: { id, no: String(no) } });
+  const isAuthor = !!session && authorId === session.user.id;
+  const full = isAuthor || canReadAll(access, id);
+  const previewOnly = book.visibility === 'first_chapter';
+  const open = (no: number) => full || no === 1;
+  const read = (no: number) =>
+    open(no)
+      ? router.push({ pathname: '/read/[id]/[no]', params: { id, no: String(no) } })
+      : router.push('/subscribe');
+
+  const unlockFree = async () => {
+    setUnlocking(true);
+    setError(null);
+    try {
+      await unlockWithFreePass(id);
+      await reloadAccess();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUnlocking(false);
+    }
+  };
 
   return (
     <Screen>
@@ -106,14 +131,37 @@ export default function LibraryBook() {
       {book.logline ? <Text style={[type.body, { marginBottom: space.lg }]}>{book.logline}</Text> : null}
 
       {toc.length ? (
-        <Button label={progress ? `${progress}장부터 이어 읽기` : '읽기 시작'} onPress={() => read(progress ?? toc[0].no)} />
+        <Button
+          label={progress && open(progress) ? `${progress}장부터 이어 읽기` : full ? '읽기 시작' : '1장 무료로 읽기'}
+          onPress={() => read(progress && open(progress) ? progress : toc[0].no)}
+        />
+      ) : null}
+
+      {!full && !previewOnly && toc.length > 1 && access ? (
+        <Card style={{ marginTop: space.md, backgroundColor: colors.tint, borderColor: colors.tint }}>
+          <Text style={type.label}>끝까지 읽으려면</Text>
+          <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+            무료 체험으로 이 책을 30일 동안 열 수 있습니다. 이번 달 {access.free_left}/{access.free_total}권 남음.
+          </Text>
+          {access.free_left > 0 ? (
+            <Button label="무료 체험으로 이 책 열기" onPress={unlockFree} loading={unlocking} />
+          ) : null}
+          <Button
+            variant={access.free_left > 0 ? 'secondary' : 'primary'}
+            label="구독하고 모든 책 읽기 · 월 3,000원"
+            onPress={() => router.push('/subscribe')}
+            style={{ marginTop: space.sm }}
+          />
+        </Card>
       ) : null}
 
       <Text style={[type.heading, { marginTop: space.xl, marginBottom: space.sm }]}>차례</Text>
       {toc.map((c) => (
         <Pressable key={c.no} onPress={() => read(c.no)} accessibilityRole="link">
           <Text style={[type.body, { paddingVertical: space.sm, borderBottomWidth: 1, borderBottomColor: colors.line }]}>
+            {open(c.no) ? '' : '🔒 '}
             {c.no}. {c.title}
+            <Text style={type.small}>  {c.chars?.toLocaleString()}자</Text>
           </Text>
         </Pressable>
       ))}

@@ -1,7 +1,8 @@
-import { Link, useFocusEffect } from 'expo-router';
+import { Link, router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, Text } from 'react-native';
 import { Button, Card, ErrorText, Loading, Screen, Title } from '../../components/ui';
+import { useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import { genreName } from '../../lib/genres';
 import { supabase } from '../../lib/supabase';
@@ -15,6 +16,7 @@ export default function Shelf() {
   const { session } = useAuth();
   const [books, setBooks] = useState<MyBook[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const { access } = useAccess();
 
   useFocusEffect(
     useCallback(() => {
@@ -54,6 +56,22 @@ export default function Shelf() {
           </Pressable>
         </Link>
       ))}
+      {access ? (
+        <Card style={{ marginTop: space.xl }}>
+          <Text style={type.label}>{access.subscribed ? '서재 구독 중' : '무료 체험'}</Text>
+          <Text style={[type.small, { marginTop: space.xs }]}>
+            {access.subscribed
+              ? `${access.expires_at ? new Date(access.expires_at).toLocaleDateString('ko-KR') : ''}까지 모든 책을 읽을 수 있습니다.`
+              : `30일마다 책 ${access.free_total}권 무료 · 이번 달 ${access.free_left}권 남음`}
+          </Text>
+          <Button
+            variant="secondary"
+            label={access.subscribed ? '구독 관리' : '구독 알아보기'}
+            onPress={() => router.push('/subscribe')}
+            style={{ marginTop: space.md }}
+          />
+        </Card>
+      ) : null}
       <Button
         variant="secondary"
         label="로그아웃"
