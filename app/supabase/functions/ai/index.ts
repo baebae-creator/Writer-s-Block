@@ -7,14 +7,19 @@
 // 4) AI가 만든 결과는 모두 ai_generations에 기록한다.
 //
 // 비밀값(Supabase 대시보드 → Edge Functions → Secrets)
-//   ANTHROPIC_API_KEY     없으면 AI 없이 규칙 기반으로만 동작
+//   ANTHROPIC_API_KEY     있으면 Claude로 쓴다(가장 좋은 문장)
+//   GEMINI_API_KEY        Anthropic 키가 없을 때 Gemini로 쓴다(무료 등급으로 충분)
 //   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문, 소재 카드 뽑기)
-//   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기)
+//   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기·한 방 생성)
+//   AI_GEMINI_MODEL       기본 gemini-3.5-flash-lite (Gemini로 쓸 때)
 //   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60
 // 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { stagesFor, type Question } from './interviewBank.ts';
-import { aiDraftSystem, aiDraftUser, composeDraft, parseDraft, type Draft } from './oneShot.ts';
+import {
+  aiChapterSystem, aiChapterUser, aiPlanSystem, aiPlanUser,
+  cleanChapter, composeDraft, parsePlan, type Draft,
+} from './oneShot.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -28,8 +33,12 @@ const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', '
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
+const GEMINI_MODEL = Deno.env.get('AI_GEMINI_MODEL') ?? 'gemini-3.5-flash-lite';
 const DAILY_LIMIT = Number(Deno.env.get('AI_DAILY_LIMIT') ?? '60');
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY');
+const GEMINI_KEY = Deno.env.get('GEMINI_API_KEY');
+// 쓸 수 있는 AI가 하나라도 있으면 on. 없으면 규칙 기반으로만 동작한다.
+const AI_ON = !!(ANTHROPIC_KEY || GEMINI_KEY);
 
 const USAGE_RULES = [
   '저자 문체가 항상 1순위다. 참고 기법은 구조·리듬 제안에만 쓴다.',
@@ -85,7 +94,7 @@ Deno.serve(async (req) => {
       try {
         const fallback = composeDraft((body.text ?? book.one_liner ?? '').trim() || '나의 기록', body.genre ?? book.genre);
         const saved = await saveDraft(db, user.id, book, style, fallback, 'rule-based');
-        return json({ ...payload(fallback, saved, 'rule-based', true), notice: 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.' });
+        return json({ ...payload(fallback, saved, 'rule-based', false), notice: 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.' });
       } catch (inner) {
         console.error(inner);
       }
@@ -153,6 +162,55 @@ async function callModel(model: string, system: string, user: string, maxTokens:
   return text || null;
 }
 
+// Gemini(Google AI Studio 키). Anthropic 키가 없을 때 같은 일을 한다.
+async function callGemini(model: string, system: string, user: string, maxTokens: number, jsonOut: boolean): Promise<string | null> {
+  if (!GEMINI_KEY) return null;
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: 'user', parts: [{ text: user }] }],
+        generationConfig: {
+          maxOutputTokens: maxTokens,
+          temperature: 0.9,
+          ...(jsonOut ? { responseMimeType: 'application/json' } : {}),
+        },
+      }),
+    },
+  );
+  if (!res.ok) {
+    console.error('gemini error', res.status, await res.text());
+    return null;
+  }
+  const data = await res.json();
+  const parts = data?.candidates?.[0]?.content?.parts ?? [];
+  const text = parts.map((p: { text?: string }) => p.text ?? '').join('').trim();
+  if (!text) {
+    console.error('gemini empty', JSON.stringify(data?.candidates?.[0]?.finishReason ?? data?.promptFeedback ?? {}));
+    return null;
+  }
+  return text;
+}
+
+// 키가 있는 제공자를 골라 글을 받아온다. 둘 다 없거나 실패하면 null(부르는 쪽이 규칙 기반으로 대신한다).
+async function callLLM(
+  tier: 'cheap' | 'premium', system: string, user: string, maxTokens: number, jsonOut = false,
+): Promise<{ text: string; model: string } | null> {
+  if (ANTHROPIC_KEY) {
+    const model = tier === 'cheap' ? CHEAP : PREMIUM;
+    const text = await callModel(model, system, user, maxTokens);
+    return text ? { text, model } : null;
+  }
+  if (GEMINI_KEY) {
+    const text = await callGemini(GEMINI_MODEL, system, user, maxTokens, jsonOut);
+    return text ? { text, model: GEMINI_MODEL } : null;
+  }
+  return null;
+}
+
 async function logGeneration(db: SupabaseClient, input: {
   userId: string; book: Book; mode: string; style: Style; prompt: string;
   inputText: string | null; output: string; model: string; chapterId?: string;
@@ -193,13 +251,13 @@ async function interview(db: SupabaseClient, userId: string, book: Book, style: 
       '조언·평가·요약을 하지 않는다. 답을 대신 지어내지 않는다.',
     ].join('\n');
     const prompt = `책: ${book.title}\n시작한 한 줄: ${book.one_liner}\n질문: ${last.question}\n저자의 답: ${last.answer}`;
-    const text = await callModel(CHEAP, system, prompt, 200);
-    if (text) {
-      const clean = text.split('\n')[0].replace(/^["'“”\s-]+|["'“”\s]+$/g, '').slice(0, 120);
+    const result = await callLLM('cheap', system, prompt, 200);
+    if (result) {
+      const clean = result.text.split('\n')[0].replace(/^["'“”\s-]+|["'“”\s]+$/g, '').slice(0, 120);
       const generationId = await logGeneration(db, {
-        userId, book, mode: 'interview', style, prompt: system, inputText: last.answer, output: clean, model: CHEAP,
+        userId, book, mode: 'interview', style, prompt: system, inputText: last.answer, output: clean, model: result.model,
       });
-      followUp = { id: `f-${last.question_id}`, text: clean, generation_id: generationId, model: CHEAP };
+      followUp = { id: `f-${last.question_id}`, text: clean, generation_id: generationId, model: result.model };
     }
   }
 
@@ -209,7 +267,7 @@ async function interview(db: SupabaseClient, userId: string, book: Book, style: 
     follow_up: followUp,
     progress: { answered: answeredBank, total },
     done: !stage,
-    ai: ANTHROPIC_KEY ? 'on' : 'off',
+    ai: AI_ON ? 'on' : 'off',
   };
 }
 
@@ -246,11 +304,11 @@ async function materials(db: SupabaseClient, userId: string, book: Book, style: 
     '출력은 JSON 배열만: [{"type":"scene","title":"12자 이내","content":"...","tags":["..."],"source":"질문 id"}]',
   ].join('\n');
   const input = answers.map((a) => `[${a.question_id}] ${a.question}\n${a.answer}`).join('\n\n').slice(0, 12000);
-  const out = await callModel(CHEAP, system, input, 3000);
+  const result = await callLLM('cheap', system, input, 3000);
   let cards: Card[] | null = null;
-  if (out) {
+  if (result) {
     try {
-      const parsed = JSON.parse(out.slice(out.indexOf('['), out.lastIndexOf(']') + 1));
+      const parsed = JSON.parse(result.text.slice(result.text.indexOf('['), result.text.lastIndexOf(']') + 1));
       cards = (parsed as Card[]).filter((c) => CARD_TYPES.includes(c.type) && c.content?.trim())
         .slice(0, 30).map((c) => ({ type: c.type, title: String(c.title ?? '').slice(0, 30), content: String(c.content),
           tags: Array.isArray(c.tags) ? c.tags.slice(0, 5).map(String) : [], source: String(c.source ?? '') }));
@@ -258,11 +316,11 @@ async function materials(db: SupabaseClient, userId: string, book: Book, style: 
       cards = null;
     }
   }
-  if (!cards?.length) return { ...fallback, notice: ANTHROPIC_KEY ? 'AI 응답을 읽지 못해 답변을 그대로 카드로 만들었습니다.' : undefined };
+  if (!cards?.length) return { ...fallback, notice: AI_ON ? 'AI 응답을 읽지 못해 답변을 그대로 카드로 만들었습니다.' : undefined };
   const generationId = await logGeneration(db, {
-    userId, book, mode: 'material', style, prompt: system, inputText: input, output: JSON.stringify(cards), model: CHEAP,
+    userId, book, mode: 'material', style, prompt: system, inputText: input, output: JSON.stringify(cards), model: result.model,
   });
-  return { cards, generation_id: generationId, model: CHEAP };
+  return { cards, generation_id: generationId, model: result.model };
 }
 
 // ------------------------------------------------------------------ 집필 돕기 (코치·이어쓰기·다듬기)
@@ -281,16 +339,16 @@ async function writingHelp(db: SupabaseClient, userId: string, book: Book, style
   };
   const system = `너는 저자의 글쓰기를 돕는 편집자다. 책을 대신 쓰지 않는다.\n${guide[body.mode]}\n\n${style.instruction}`;
   const allowed = await underLimit(db, userId);
-  const out = allowed ? await callModel(PREMIUM, system, text.slice(0, 8000), 1200) : null;
-  if (!out) {
+  const result = allowed ? await callLLM('premium', system, text.slice(0, 8000), 1200) : null;
+  if (!result) {
     return { output: fallback[body.mode], generation_id: null, model: 'rule-based',
              notice: allowed ? 'AI를 쓸 수 없어 기본 안내를 보여 줍니다.' : '오늘 AI 사용 한도를 다 썼습니다.' };
   }
   const generationId = await logGeneration(db, {
-    userId, book, mode: body.mode, style, prompt: system, inputText: text, output: out, model: PREMIUM,
+    userId, book, mode: body.mode, style, prompt: system, inputText: text, output: result.text, model: result.model,
     chapterId: body.chapter_id,
   });
-  return { output: out, generation_id: generationId, model: PREMIUM };
+  return { output: result.text, generation_id: generationId, model: result.model };
 }
 
 // ------------------------------------------------------------------ 한 방에 책 한 권
@@ -345,7 +403,7 @@ async function saveDraft(
       continue;
     }
     await logGeneration(db, {
-      userId, book, mode: 'draft', style, prompt: aiDraftSystem,
+      userId, book, mode: 'draft', style, prompt: aiChapterSystem,
       inputText: text, output: c.content, model, chapterId: row.id,
     });
     const { error: contentError } = await db.from('chapters').update({ content: c.content }).eq('id', row.id);
@@ -364,29 +422,72 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
   if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
   const genre = body.genre ?? book.genre;
 
-  const allowed = ANTHROPIC_KEY ? await underLimit(db, userId) : false;
+  const allowed = AI_ON ? await underLimit(db, userId) : false;
   let draft: Draft | null = null;
   let notice: string | undefined;
+  let model = 'rule-based';
 
   if (allowed) {
-    const out = await callModel(
-      PREMIUM,
-      `너는 경험서재의 집필 파트너다.\n${aiDraftSystem}\n\n${style.instruction}`,
-      aiDraftUser(text, genre),
-      4000,
+    // 1) 설계도: 제목·부제·한 줄 소개·네 장 제목
+    const planResult = await callLLM(
+      'cheap',
+      `너는 경험서재의 기획 편집자다.\n${aiPlanSystem}`,
+      aiPlanUser(text, genre),
+      1200,
+      true,
     );
-    if (out) draft = parseDraft(out, genre, text);
+    const plan = planResult ? parsePlan(planResult.text) : null;
+
+    if (plan && planResult) {
+      // 2) 장마다 따로 쓴다(한 번에 쓰게 하면 장이 짧아진다).
+      const outline = plan.chapters;
+      const writeChapter = (no: number, extra = '') =>
+        callLLM(
+          'premium',
+          aiChapterSystem,
+          `${aiChapterUser({
+            text, genre, title: plan.title || '제목', subtitle: plan.subtitle,
+            logline: plan.logline, outline, no,
+          })}${extra ? `\n\n${extra}` : ''}`,
+          2000,
+        );
+
+      const first = await Promise.all(outline.map((_, i) => writeChapter(i + 1)));
+      const written = await Promise.all(first.map(async (r, i) => {
+        const content = r ? cleanChapter(r.text) : '';
+        if (content.replace(/\s/g, '').length >= 300) return content;
+        const again = await writeChapter(i + 1, '지금 쓴 글은 너무 짧다. 문단을 네 개로 늘려 550~700자로 다시 쓴다. 마지막 문단까지 반드시 쓴다.');
+        return again ? cleanChapter(again.text) : content;
+      }));
+
+      const chapters = written
+        .map((content, i) => ({ title: outline[i]?.title ?? `${i + 1}장`, summary: outline[i]?.summary ?? '', content }))
+        .filter((c) => c.content.replace(/\s/g, '').length >= 200);
+
+      if (chapters.length >= 3) {
+        const base = composeDraft(text, genre);
+        draft = {
+          title: plan.title || base.title,
+          subtitle: plan.subtitle || base.subtitle,
+          logline: plan.logline || base.logline,
+          chapters,
+          coverStyle: base.coverStyle,
+          primary: base.primary,
+          secondary: base.secondary,
+        };
+        model = planResult.model;
+      }
+    }
     if (!draft) notice = 'AI 응답을 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.';
-  } else if (ANTHROPIC_KEY) {
+  } else if (AI_ON) {
     notice = '오늘 AI 사용 한도를 다 써서 적어 주신 문장으로 책을 엮었습니다.';
   }
 
-  let model = PREMIUM;
   if (!draft) {
     draft = composeDraft(text, genre);
     model = 'rule-based';
   }
 
   const saved = await saveDraft(db, userId, book, style, draft, model, text);
-  return { ...payload(draft, saved, model, true), notice: notice ?? saved.notice };
+  return { ...payload(draft, saved, model, AI_ON), notice: notice ?? saved.notice };
 }

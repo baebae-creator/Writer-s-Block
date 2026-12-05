@@ -1,8 +1,9 @@
 // 한 방에 책 한 권(제목·부제·표지·4장)을 만드는 규칙 기반 작가.
 //
 // 두 갈래로 쓴다.
-// 1) aiDraftSystem / aiDraftUser: ANTHROPIC_API_KEY가 있을 때 모델에 보낼 지시문. 모델이 JSON으로 책 한 권을 돌려준다.
-// 2) composeDraft(): 키가 없거나 모델이 실패했을 때 쓰는 규칙 기반 편집. 저자가 적은 문장을 그대로 살리고
+// 1) aiPlanSystem·aiChapterSystem: AI(Claude 또는 Gemini)가 쓸 때 보내는 지시문.
+//    설계도(제목·부제·네 장 제목)를 먼저 받고, 장마다 따로 450~700자를 쓴다.
+// 2) composeDraft(): 키가 없거나 AI가 실패했을 때 쓰는 규칙 기반 편집. 저자가 적은 문장을 그대로 살리고
 //    장르별 뼈대 문장 사이에 놓아 네 장을 엮는다. 저자 문장 밖의 사건·인물·숫자를 지어내지 않는다.
 //
 // 이 파일은 Deno 전용 API를 쓰지 않는다(node에서 그대로 돌려 검사할 수 있게).
@@ -670,47 +671,102 @@ export function composeDraft(text: string, genre: string): Draft {
 }
 
 // ---------------------------------------------------------------- 모델 지시문
-export const aiDraftSystem = [
-  '너는 한국어 단행본을 쓰는 작가다. 독자가 적어 준 경험(또는 프롬프트)으로 짧은 책 한 권을 완성한다.',
-  '장르에 맞는 문체로 쓴다. 에세이는 담담한 1인칭, 소설은 장면 중심, 실용서는 분명한 설명문, 회고록은 시간을 따라가는 기록.',
-  '정확히 4장을 쓴다. 각 장은 400~700자, 문단은 두세 개. 각 장은 그 자체로 읽히고, 앞뒤 장과 이어진다.',
-  '독자가 쓴 표현과 사실을 최대한 살린다. 독자가 쓰지 않은 사건·인물·숫자·장소를 지어내지 않는다. 모르면 일반적인 문장으로 넘어간다.',
-  '인용하지 않는다. 작가 이름을 대지 않는다. "여러분", "우리 모두", "결국" 같은 상투적 표현을 쓰지 않는다.',
-  '제목은 독자가 쓴 낱말 하나를 살려 18자 이내로 짓는다. 부제는 22자 이내 한 줄. 한 줄 소개(logline)는 60자 이내.',
+// ---------------------------------------------------------------- 모델 지시문
+// 한 번에 다 쓰라고 하면 모델이 장을 짧게 끊는다. 그래서 설계도(제목·부제·네 장 제목)와
+// 장 쓰기를 나눠 부르고, 장마다 한 번씩 400~700자를 채운다.
+export const aiPlanSystem = [
+  '너는 한국어 단행본을 기획하는 편집자다. 독자가 적어 준 경험(또는 프롬프트)으로 짧은 책 한 권의 설계도를 만든다.',
+  '장르에 맞는 제목·부제·한 줄 소개를 짓고, 정확히 4장의 제목과 한 줄 요약을 정한다. 본문은 쓰지 않는다.',
+  '독자가 쓴 낱말과 사실을 살린다. 독자가 쓰지 않은 사건·인물·숫자·장소를 지어내지 않는다.',
+  '제목은 18자 이내, 부제는 22자 이내, 한 줄 소개는 60자 이내. 네 장 제목은 서로 달라야 한다.',
   '출력은 JSON 하나만. 설명·머리말·코드블록 없이 다음 형식:',
-  '{"title":"...","subtitle":"...","logline":"...","chapters":[{"title":"...","summary":"한 줄 요약","content":"본문"}]}',
+  '{"title":"...","subtitle":"...","logline":"...","chapters":[{"title":"...","summary":"한 줄 요약"}]}',
 ].join('\n');
 
-export const aiDraftUser = (text: string, genre: string) =>
-  `장르: ${genreLabel(genre)}\n독자가 적은 글:\n${text.slice(0, 4000)}`;
+export const aiPlanUser = (text: string, genre: string) =>
+  `장르: ${genreLabel(genre)}\n독자가 적은 글:\n${text.slice(0, 3000)}`;
 
-// 모델 응답을 검사해 책 한 권으로 만든다. 형식이 어긋나면 null을 돌려 규칙 기반으로 넘긴다.
-export function parseDraft(raw: string, genre: string, text: string): Draft | null {
+export const aiChapterSystem = [
+  '너는 한국어 단행본을 쓰는 작가다. 맡은 장 하나만 쓴다.',
+  '본문만 출력한다. 제목·번호·설명·인용부호·JSON을 붙이지 않는다.',
+  '분량은 공백 포함 500~700자다. 문단은 4개, 문단마다 문장 3~4개. 아주 짧은 문장만으로 문단을 끝내지 않는다.',
+  '글을 200자에서 끊으면 안 된다. 마지막 문단까지 반드시 쓴다.',
+  '독자가 쓴 표현과 사실을 그대로 살린다. 독자가 쓰지 않은 사건·인물·숫자·장소를 지어내지 않는다.',
+  '비유는 한 장에 한 번까지만. "여러분", "우리 모두", "결국" 같은 상투어를 쓰지 않는다.',
+  '앞 장의 마지막 분위기를 이어받고, 다음 장을 예고하지 않는다. 장 안에서 시작해 장 안에서 머문다.',
+].join('\n');
+
+export function aiChapterUser(input: {
+  text: string; genre: string; title: string; subtitle: string; logline: string;
+  outline: { title: string; summary: string }[]; no: number;
+}): string {
+  const list = input.outline.map((c, i) => `${i + 1}장. ${c.title} — ${c.summary}`).join('\n');
+  return [
+    `장르: ${genreLabel(input.genre)}`,
+    `책 제목: ${input.title}`,
+    input.subtitle ? `부제: ${input.subtitle}` : '',
+    input.logline ? `한 줄 소개: ${input.logline}` : '',
+    `전체 구성:\n${list}`,
+    `독자가 적은 글:\n${input.text.slice(0, 3000)}`,
+    `이번에 쓸 장: ${input.no}장. ${input.outline[input.no - 1]?.title ?? ''} — ${input.outline[input.no - 1]?.summary ?? ''}`,
+    '이 장의 본문만 500~700자로 쓴다.',
+  ].filter(Boolean).join('\n\n');
+}
+
+export type BookPlan = { title: string; subtitle: string; logline: string; chapters: { title: string; summary: string }[] };
+
+// 설계도 JSON을 읽는다. 배열이 겹겹이 온 경우(모델이 자주 그러는)도 펴서 받는다.
+export function parsePlan(raw: string): BookPlan | null {
   try {
     const body = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
-    const data = JSON.parse(body) as {
-      title?: string; subtitle?: string; logline?: string;
-      chapters?: { title?: string; summary?: string; content?: string }[];
+    const data = JSON.parse(body) as Record<string, unknown>;
+    const flat: { title?: string; summary?: string }[] = [];
+    const walk = (value: unknown) => {
+      if (Array.isArray(value)) { value.forEach(walk); return; }
+      if (value && typeof value === 'object') {
+        const row = value as { title?: string; summary?: string };
+        if (row.title) flat.push(row);
+      }
     };
-    const chapters = (data.chapters ?? [])
-      .map((c) => ({
-        title: String(c.title ?? '').trim().slice(0, 40),
-        summary: String(c.summary ?? '').trim().slice(0, 80),
-        content: String(c.content ?? '').trim(),
-      }))
-      .filter((c) => c.title && c.content.length >= 200);
+    walk(data.chapters);
+    const chapters = flat.slice(0, 4).map((c, i) => ({
+      title: String(c.title ?? '').replace(/^\s*\d+\s*(장|\.|\)|:)\s*/, '').trim().slice(0, 30) || `${i + 1}장`,
+      summary: String(c.summary ?? '').trim().slice(0, 80),
+    }));
     if (chapters.length < 3) return null;
-    const base = composeDraft(text, genre);
+    const seen = new Set<string>();
+    chapters.forEach((c, i) => {
+      if (seen.has(c.title)) c.title = `${i + 1}장`;
+      seen.add(c.title);
+    });
     return {
-      title: String(data.title ?? '').trim().slice(0, 40) || base.title,
-      subtitle: String(data.subtitle ?? '').trim().slice(0, 60) || base.subtitle,
-      logline: String(data.logline ?? '').trim().slice(0, 120) || base.logline,
-      chapters: chapters.slice(0, 6),
-      coverStyle: base.coverStyle,
-      primary: base.primary,
-      secondary: base.secondary,
+      title: String(data.title ?? '').trim().slice(0, 40),
+      subtitle: String(data.subtitle ?? '').trim().slice(0, 60),
+      logline: String(data.logline ?? '').trim().slice(0, 120),
+      chapters,
     };
   } catch {
     return null;
   }
+}
+
+// 모델이 쓴 장 본문에서 군더더기(코드블록, 제목 줄, 따옴표)를 걷어 낸다.
+export function cleanChapter(raw: string): string {
+  let text = raw.trim();
+  text = text.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '');
+  const lines = text.split('\n');
+  while (lines.length > 1) {
+    const first = lines[0].trim();
+    if (!first) { lines.shift(); continue; }
+    if (/^(#|\*\*)?\s*\d+\s*장[.:)]?/.test(first) || /^#{1,3}\s/.test(first) || first.length <= 12) {
+      lines.shift();
+      continue;
+    }
+    break;
+  }
+  text = lines.join('\n').trim();
+  text = text.replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  // 문단 사이 빈 줄을 정리한다(한 줄 띄우기).
+  text = text.replace(/\n{3,}/g, '\n\n');
+  return text;
 }
