@@ -1,21 +1,23 @@
 import { Link, router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Pressable, Text } from 'react-native';
+import { Alert, Pressable, Text } from 'react-native';
 import { Button, Card, ErrorText, Loading, Screen, Title } from '../../components/ui';
 import { useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import { genreName } from '../../lib/genres';
+import { linkSocialIdentity } from '../../lib/socialAuth';
 import { supabase } from '../../lib/supabase';
-import { space, type } from '../../lib/theme';
+import { colors, space, type } from '../../lib/theme';
 
 type MyBook = { id: string; title: string; genre: string; status: string; one_liner: string; updated_at: string };
 
 const STATUS: Record<string, string> = { writing: '쓰는 중', done: '완성', published: '서재에 공개' };
 
 export default function Shelf() {
-  const { session } = useAuth();
+  const { session, anonymous } = useAuth();
   const [books, setBooks] = useState<MyBook[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [linking, setLinking] = useState(false);
   const { access } = useAccess();
   // 운영자 메뉴는 DB가 관리자로 확인한 계정에만 보인다(마이그레이션 0015 적용 전에는 항상 숨김)
   const [isAdmin, setIsAdmin] = useState(false);
@@ -44,6 +46,31 @@ export default function Shelf() {
     <Screen>
       <Title sub="내가 만들고 있는 책">내 책장</Title>
       <ErrorText message={error} />
+      {anonymous ? (
+        <Card style={{ borderColor: colors.accent }}>
+          <Text style={type.label}>지금은 익명 계정이에요</Text>
+          <Text style={[type.small, { marginTop: space.xs }]}>
+            만든 책은 이 기기에 남습니다. 구글 계정을 연결하면 기기를 바꿔도 이어서 쓸 수 있어요.
+          </Text>
+          <Button
+            variant="secondary"
+            label="구글 계정 연결"
+            loading={linking}
+            style={{ marginTop: space.md }}
+            onPress={async () => {
+              setLinking(true);
+              try {
+                const result = await linkSocialIdentity('google');
+                if (result === 'success') Alert.alert('연결됐어요', '이제 같은 계정으로 어디서든 이어 쓸 수 있어요.');
+              } catch (e) {
+                Alert.alert('연결하지 못했어요', e instanceof Error ? e.message : '잠시 후 다시 시도해 주세요.');
+              } finally {
+                setLinking(false);
+              }
+            }}
+          />
+        </Card>
+      ) : null}
       {books === null && !error ? <Loading /> : null}
       {books?.length === 0 ? (
         <Card>

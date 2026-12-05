@@ -34,3 +34,20 @@ export const extractMaterials = (bookId: string) =>
     mode: 'material',
     book_id: bookId,
   });
+
+// 한 방에 책 한 권: 제목·부제·표지·네 장을 서버가 만들고 저장한다.
+export type OneShotChapter = { no: number; title: string; summary: string; content: string };
+export type OneShotResult = {
+  title: string;
+  subtitle: string;
+  logline: string;
+  chapters: OneShotChapter[];
+  cover?: { style: string; primary: string; secondary: string };
+  model: string;
+  saved: boolean;
+  notice?: string;
+  ai: 'on' | 'off';
+};
+
+export const oneShotBook = (bookId: string, text: string, genre: string) =>
+  call<OneShotResult>({ mode: 'one_shot', book_id: bookId, text, genre });

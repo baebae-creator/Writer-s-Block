@@ -89,3 +89,32 @@ export async function signInWithSocial(provider: SocialProvider): Promise<'succe
   await completeSocialLogin(result.url);
   return 'success';
 }
+
+/**
+ * 익명으로 시작한 사용자에게 계정을 붙인다(같은 사용자 id라서 만든 책이 그대로 남는다).
+ * Supabase Authentication > Sign In / Providers 의 'Allow manual linking' 이 켜져 있어야 한다.
+ */
+export async function linkSocialIdentity(provider: SocialProvider): Promise<'success' | 'cancelled'> {
+  if (Platform.OS === 'web') {
+    const { error } = await supabase.auth.linkIdentity({
+      provider,
+      options: { redirectTo: socialRedirectTo },
+    });
+    if (error) throw error;
+    return 'success';
+  }
+
+  const { data, error } = await supabase.auth.linkIdentity({
+    provider,
+    options: { redirectTo: socialRedirectTo, skipBrowserRedirect: true },
+  });
+  if (error) throw error;
+  if (!data.url) throw new Error('계정 연결 주소를 받지 못했습니다. 잠시 후 다시 시도해 주세요.');
+
+  const result = await WebBrowser.openAuthSessionAsync(data.url, socialRedirectTo);
+  if (result.type === 'cancel' || result.type === 'dismiss') return 'cancelled';
+  if (result.type !== 'success') throw new Error('계정 연결 창을 여는 데 실패했습니다.');
+
+  await completeSocialLogin(result.url);
+  return 'success';
+}

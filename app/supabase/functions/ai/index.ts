@@ -14,6 +14,7 @@
 // 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { stagesFor, type Question } from './interviewBank.ts';
+import { aiDraftSystem, aiDraftUser, composeDraft, parseDraft, type Draft } from './oneShot.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -21,8 +22,9 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish';
-type Body = { mode: Mode; book_id: string; text?: string; chapter_id?: string };
+type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot';
+type Body = { mode: Mode; book_id: string; text?: string; chapter_id?: string; genre?: string };
+const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot'];
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
@@ -57,7 +59,7 @@ Deno.serve(async (req) => {
   } catch {
     return json({ error: '잘못된 요청입니다.' }, 400);
   }
-  if (!body.book_id || !['interview', 'material', 'coach', 'continue', 'polish'].includes(body.mode)) {
+  if (!body.book_id || !MODES.includes(body.mode)) {
     return json({ error: 'mode와 book_id가 필요합니다.' }, 400);
   }
 
@@ -74,9 +76,20 @@ Deno.serve(async (req) => {
   try {
     if (body.mode === 'interview') return json(await interview(db, user.id, book, style));
     if (body.mode === 'material') return json(await materials(db, user.id, book, style));
+    if (body.mode === 'one_shot') return json(await oneShot(db, user.id, book, style, body));
     return json(await writingHelp(db, user.id, book, style, body));
   } catch (e) {
     console.error(e);
+    if (body.mode === 'one_shot') {
+      // 한 방 생성은 어떤 경우에도 멈추지 않는다: 남은 문장으로 책을 엮어 돌려준다.
+      try {
+        const fallback = composeDraft((body.text ?? book.one_liner ?? '').trim() || '나의 기록', body.genre ?? book.genre);
+        const saved = await saveDraft(db, user.id, book, style, fallback, 'rule-based');
+        return json({ ...payload(fallback, saved, 'rule-based', true), notice: 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.' });
+      } catch (inner) {
+        console.error(inner);
+      }
+    }
     return json({ error: 'AI 처리 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.' }, 500);
   }
 });
@@ -278,4 +291,102 @@ async function writingHelp(db: SupabaseClient, userId: string, book: Book, style
     chapterId: body.chapter_id,
   });
   return { output: out, generation_id: generationId, model: PREMIUM };
+}
+
+// ------------------------------------------------------------------ 한 방에 책 한 권
+// 입력: { mode: 'one_shot', book_id, text(프롬프트 한 줄 또는 경험 6문장), genre }
+// 하는 일: 제목·부제·한 줄 소개·표지·4장을 만들고 books/chapters에 저장한다. 모델이 없거나 실패해도 멈추지 않는다.
+type SaveResult = { saved: boolean; notice?: string };
+
+const payload = (draft: Draft, saved: SaveResult, model: string, aiUsed: boolean) => ({
+  title: draft.title,
+  subtitle: draft.subtitle,
+  logline: draft.logline,
+  chapters: draft.chapters.map((c, i) => ({ no: i + 1, title: c.title, summary: c.summary, content: c.content })),
+  cover: { style: draft.coverStyle, primary: draft.primary, secondary: draft.secondary },
+  model,
+  saved: saved.saved,
+  notice: saved.notice,
+  ai: aiUsed ? 'on' : 'off',
+});
+
+async function saveDraft(
+  db: SupabaseClient, userId: string, book: Book, style: Style,
+  draft: Draft, model: string, text: string,
+): Promise<SaveResult> {
+  const { error: bookError } = await db.from('books').update({
+    title: draft.title,
+    subtitle: draft.subtitle,
+    logline: draft.logline,
+    status: 'done',
+    assist_level: 'draft',
+    cover_style: draft.coverStyle,
+    cover_primary: draft.primary,
+    cover_secondary: draft.secondary,
+  }).eq('id', book.id);
+  if (bookError) {
+    console.error('one_shot book', bookError);
+    return { saved: false, notice: '책 정보를 저장하지 못했습니다.' };
+  }
+
+  // 다시 만들면 앞서 만든 장을 지우고 새로 놓는다(저자가 고쳐 둔 장은 이 요청에서만 사라진다).
+  await db.from('chapters').delete().eq('book_id', book.id);
+
+  let wrote = 0;
+  for (let i = 0; i < draft.chapters.length; i++) {
+    const c = draft.chapters[i];
+    // 내용을 비운 채 먼저 넣어 장 id를 얻고, AI 기록을 남긴 뒤 본문을 채운다.
+    // 그래야 서버(0017 트리거)가 '이 장은 AI가 썼다'를 알고 저자 문장 비율을 0으로 계산한다.
+    const { data: row, error: insertError } = await db.from('chapters').insert({
+      book_id: book.id, no: i + 1, title: c.title, summary: c.summary, content: '', source: 'ai_draft',
+    }).select('id').single();
+    if (insertError || !row) {
+      console.error('one_shot chapter', insertError);
+      continue;
+    }
+    await logGeneration(db, {
+      userId, book, mode: 'draft', style, prompt: aiDraftSystem,
+      inputText: text, output: c.content, model, chapterId: row.id,
+    });
+    const { error: contentError } = await db.from('chapters').update({ content: c.content }).eq('id', row.id);
+    if (contentError) {
+      console.error('one_shot content', contentError);
+      continue;
+    }
+    wrote++;
+  }
+  if (wrote !== draft.chapters.length) return { saved: wrote > 0, notice: '일부 장을 저장하지 못했습니다.' };
+  return { saved: true };
+}
+
+async function oneShot(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const text = (body.text ?? '').trim();
+  if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
+  const genre = body.genre ?? book.genre;
+
+  const allowed = ANTHROPIC_KEY ? await underLimit(db, userId) : false;
+  let draft: Draft | null = null;
+  let notice: string | undefined;
+
+  if (allowed) {
+    const out = await callModel(
+      PREMIUM,
+      `너는 경험서재의 집필 파트너다.\n${aiDraftSystem}\n\n${style.instruction}`,
+      aiDraftUser(text, genre),
+      4000,
+    );
+    if (out) draft = parseDraft(out, genre, text);
+    if (!draft) notice = 'AI 응답을 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.';
+  } else if (ANTHROPIC_KEY) {
+    notice = '오늘 AI 사용 한도를 다 써서 적어 주신 문장으로 책을 엮었습니다.';
+  }
+
+  let model = PREMIUM;
+  if (!draft) {
+    draft = composeDraft(text, genre);
+    model = 'rule-based';
+  }
+
+  const saved = await saveDraft(db, userId, book, style, draft, model, text);
+  return { ...payload(draft, saved, model, true), notice: notice ?? saved.notice };
 }

@@ -94,6 +94,15 @@ export default function BookHome() {
         <Text style={[type.body, { marginTop: space.xs }]}>{book.logline || book.one_liner}</Text>
       </Card>
 
+      {chapters.some((c) => c.content.trim()) ? (
+        <Button
+          variant="secondary"
+          label="읽기 · 1장부터"
+          onPress={() => router.push({ pathname: '/read/[id]/[no]', params: { id, no: '1' } })}
+          style={{ marginBottom: space.md }}
+        />
+      ) : null}
+
       {steps.map((s, i) => (
         <Pressable key={s.name} onPress={() => go(s.path)} accessibilityRole="button">
           <Card style={{ flexDirection: 'row', alignItems: 'center' }}>

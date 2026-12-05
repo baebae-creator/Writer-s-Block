@@ -13,6 +13,7 @@ export default function Reader() {
   const { id, no } = useLocalSearchParams<{ id: string; no: string }>();
   const { session } = useAuth();
   const [ch, setCh] = useState<Ch | null>(null);
+  const [book, setBook] = useState<{ title: string; author_id: string } | null>(null);
   const [nextNo, setNextNo] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
@@ -23,10 +24,11 @@ export default function Reader() {
       // 차례(books.toc)는 누구나 볼 수 있고, 본문은 권한(1장 무료·체험권·구독)이 있을 때만 DB가 내준다
       const [{ data, error: e }, { data: b }] = await Promise.all([
         supabase.from('chapters').select('no,title,content').eq('book_id', id).eq('no', n).maybeSingle(),
-        supabase.from('books').select('toc').eq('id', id).single(),
+        supabase.from('books').select('toc,title,author_id').eq('id', id).single(),
       ]);
       const toc = ((b?.toc ?? []) as { no: number }[]).map((t) => t.no);
       const next = toc.find((x) => x > n) ?? null;
+      if (b) setBook({ title: b.title as string, author_id: b.author_id as string });
       if (e) return setError(e.message);
       if (!data) {
         if (toc.includes(n)) setLocked(true);
@@ -58,12 +60,14 @@ export default function Reader() {
   }
   if (!ch) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
+  const mine = !!session && book?.author_id === session.user.id;
   const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };
   const blocks = ch.content.split(/\n{2,}|\n(?=## |> |\*\*\*)/);
 
   return (
     <Screen>
-      <Text style={[type.small, { marginTop: space.lg }]}>{ch.no}장</Text>
+      {book?.title ? <Text style={[type.small, { marginTop: space.lg }]}>{book.title}</Text> : null}
+      <Text style={[type.small, { marginTop: book?.title ? space.xs : space.lg }]}>{ch.no}장</Text>
       <Text style={[type.title, { marginBottom: space.xl }]}>{ch.title}</Text>
       {blocks.map((raw, i) => {
         const b = raw.trim();
@@ -83,12 +87,38 @@ export default function Reader() {
       <View style={{ marginTop: space.xl }}>
         {nextNo ? (
           <Button label="다음 장" onPress={() => router.replace({ pathname: '/read/[id]/[no]', params: { id, no: String(nextNo) } })} />
+        ) : mine ? (
+          <Button label="내 책 다듬기" onPress={() => router.replace({ pathname: '/book/[id]', params: { id } })} />
         ) : (
           <>
             <Text style={[type.body, { textAlign: 'center', marginBottom: space.md }]}>끝까지 읽었습니다.</Text>
             <Button variant="secondary" label="리뷰 남기러 가기" onPress={() => router.back()} />
           </>
         )}
+
+        {/* 내가 만든 책이면 읽던 자리에서 바로 이어 간다: 질문으로 살 붙이기 → 표지 → 내보내기·투고 */}
+        {mine ? (
+          <View style={{ marginTop: space.xl }}>
+            <Text style={[type.heading, { marginBottom: space.sm }]}>이 책으로 더 하기</Text>
+            <Button
+              variant="secondary"
+              label="더 다듬기 · 질문으로 살 붙이기"
+              onPress={() => router.replace({ pathname: '/book/[id]/interview', params: { id } })}
+            />
+            <Button
+              variant="secondary"
+              label="표지 디자인"
+              onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
+              style={{ marginTop: space.sm }}
+            />
+            <Button
+              variant="secondary"
+              label="PDF·EPUB 내보내기 · 투고"
+              onPress={() => router.replace({ pathname: '/book/[id]/publish', params: { id } })}
+              style={{ marginTop: space.sm }}
+            />
+          </View>
+        ) : null}
       </View>
     </Screen>
   );
