@@ -11,7 +11,7 @@ export const GENRES: { key: GenreKey; name: string; hint: string; open: boolean 
   { key: 'travel', name: '여행기', hint: '그곳에서 달라진 감각', open: true },
   { key: 'practical', name: '실용서', hint: '내가 겪고 알아낸 방법', open: true },
   { key: 'philosophy', name: '철학', hint: '경험에서 나온 질문 하나', open: true },
-  { key: 'lyrics', name: '작사·가사', hint: '라임과 리듬으로 쓰는 노래 가사', open: true },
+  { key: 'lyrics', name: '작사', hint: '라임과 리듬으로 쓰는 노래 가사', open: true },
   { key: 'children', name: '동화', hint: '아이에게 들려주는 이야기', open: true },
   { key: 'screenplay', name: '시나리오', hint: '장면과 대사로, 영상까지', open: true },
 ];

@@ -451,8 +451,14 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
   const count = chapterCount(body.chapter_count);
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
   const isLyrics = genre === 'lyrics';
+  const isPoetry = genre === 'poetry';
   const minChars = isLyrics ? 2 : 300; // 이보다 짧으면 한 번 더 쓴다
   const keepChars = isLyrics ? 2 : 200; // 이보다 짧으면 버린다
+  // 가사·시는 행 단위로 분량을 본다(짧은 행이 정상). 시는 5행 미만이면 한 번 더 쓰고, 3행 미만은 버린다.
+  const enough = (content: string) =>
+    isLyrics ? lineCount(content) >= 4 : isPoetry ? lineCount(content) >= 5 : content.replace(/\s/g, '').length >= minChars;
+  const keep = (content: string) =>
+    isLyrics ? lineCount(content) >= keepChars : isPoetry ? lineCount(content) >= 3 : content.replace(/\s/g, '').length >= keepChars;
 
   // 규칙 기반 초안은 언제나 먼저 만들어 둔다: 설계도(AI)가 실패해도 제목·표지·장 이름은 여기서 가져온다.
   const base = composeDraft(text, genre, count);
@@ -474,7 +480,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
         true,
       );
       if (planResult) {
-        plan = parsePlan(planResult.text, count);
+        plan = parsePlan(planResult.text, count, isPoetry ? '편' : '장');
         if (plan) model = planResult.model;
       }
     }
@@ -491,7 +497,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
           text, genre, title: plan?.title || base.title, subtitle: plan?.subtitle || base.subtitle,
           logline: plan?.logline || base.logline, outline: outlineFull, no, style: stylePrompt,
         })}${extra ? `\n\n${extra}` : ''}`,
-        isLyrics ? 1200 : 2000,
+        isLyrics ? 1200 : isPoetry ? 1400 : 2000,
       );
 
     const first = await mapLimit(outlineFull, 2, (_, i) => writeChapter(i + 1));
@@ -502,19 +508,21 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
     }
     const written = await mapLimit(first, 2, async (r, i) => {
       const content = r ? cleanChapter(r.text, genre) : '';
-      if (isLyrics ? lineCount(content) >= 4 : content.replace(/\s/g, '').length >= minChars) return content;
+      if (enough(content)) return content;
       const again = await writeChapter(
         i + 1,
         isLyrics
           ? '지금 쓴 가사는 행이 너무 적다. 이 파트를 6~8행으로 다시 쓴다. 행 끝 라임을 맞추고, 후렴이면 훅을 반복한다.'
-          : '지금 쓴 글은 너무 짧다. 문단을 네 개로 늘려 550~700자로 다시 쓴다. 마지막 문단까지 반드시 쓴다.',
+          : isPoetry
+            ? '지금 쓴 시는 행이 너무 적다. 이 시를 8~12행으로 다시 쓴다. 연을 2~3개로 나누고 여백을 살리며, 행 끝 소리를 살려 운율을 만든다.'
+            : '지금 쓴 글은 너무 짧다. 문단을 네 개로 늘려 550~700자로 다시 쓴다. 마지막 문단까지 반드시 쓴다.',
       );
       return again ? cleanChapter(again.text, genre) : content;
     });
 
     const chapters = written
-      .map((content, i) => ({ title: outlineFull[i]?.title ?? `${i + 1}장`, summary: outlineFull[i]?.summary ?? '', content }))
-      .filter((c) => (isLyrics ? lineCount(c.content) >= keepChars : c.content.replace(/\s/g, '').length >= keepChars));
+      .map((content, i) => ({ title: outlineFull[i]?.title ?? `${i + 1}${isPoetry ? '편' : '장'}`, summary: outlineFull[i]?.summary ?? '', content }))
+      .filter((c) => keep(c.content));
 
     const need = count <= 2 ? count : count - 1;
     if (chapters.length >= need) {

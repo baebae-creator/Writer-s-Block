@@ -560,6 +560,7 @@ const SUBTITLES: Record<string, string[]> = {
   practical: ['해 본 것만 적은 방법', '경험에서 나온 원칙', '오늘부터 할 수 있는 일'],
   travel: ['떠난 자리에서 남은 감각', '길 위에서 쓴 네 개의 장', '돌아와서야 알게 된 것'],
   philosophy: ['답 대신 질문을 남기는 책', '경험에서 시작된 질문 하나', '다시 묻는 일에 대하여'],
+  poetry: ['한 이미지에서 시작된 시', '여백에 남긴 말들', '짧은 시 몇 편'],
   lyrics: ['라임으로 쓴 한 곡', '새벽에 적은 가사', '한 장면으로 만든 노래'],
 };
 
@@ -570,6 +571,7 @@ const TITLE_FORMS: Record<string, string[]> = {
   practical: ['{w}의 기술', '{w}부터 시작하는 법', '{w} 하나로 달라지는 것'],
   travel: ['{w}에서 보낸 시간', '{w}까지의 거리', '{w}의 지도'],
   philosophy: ['{w}{cop} 질문', '{w}에 대한 답 대신', '{w}, 다시 묻다'],
+  poetry: ['{w}의 자리', '{w}처럼', '{w}, 그 곁', '{w}에게'],
   lyrics: ['{w}의 밤', '{w}, 다시', '{w} 라임', '{w}의 후렴'],
 };
 
@@ -657,6 +659,7 @@ function shortTitle(text: string): string {
 export function composeDraft(text: string, genre: string, count = 4): Draft {
   const n = count === 2 || count === 6 ? count : 4;
   if (genre === 'lyrics') return composeLyricsDraft(text, n);
+  if (genre === 'poetry') return composePoetryDraft(text, n);
   const g = TEMPLATES[genre] ? genre : 'essay';
   const frames = framesFor(g, n);
   const sentences = splitSentences(text);
@@ -784,6 +787,80 @@ function composeLyricsDraft(text: string, count: number): Draft {
   };
 }
 
+// 시. 규칙 기반으로도 '시처럼' 나오게: 저자의 문장을 짧은 행으로 끊고, 중간에 한 번 여백(연)을 둔다.
+// AI를 쓸 수 없어도 산문이 아니라 행으로 끊긴 글이 나오게 하는 것이 목적이다.
+const poemLines = (sentence: string): string[] => {
+  const clean = sentence.replace(/\s+/g, ' ').replace(/[.!?。]+$/, '').trim();
+  if (!clean) return [];
+  if (clean.length <= 20) return [clean];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let line = '';
+  for (const w of words) {
+    if ((line + ' ' + w).trim().length > 18 && line) {
+      lines.push(line.trim());
+      line = w;
+    } else {
+      line = `${line} ${w}`;
+    }
+  }
+  if (line.trim()) lines.push(line.trim());
+  return lines.slice(0, 4);
+};
+
+function composePoetryDraft(text: string, count: number): Draft {
+  const n = count;
+  const sentences = splitSentences(text);
+  const seed = hash(`poetry:${text}`);
+  const groups: string[][] = Array.from({ length: n }, () => []);
+  const total = sentences.length;
+  sentences.forEach((s, i) => {
+    const slot = total <= 1 ? 0 : Math.min(n - 1, Math.floor((i * n) / total));
+    groups[slot].push(s);
+  });
+  // 저자 문장이 모자라면 입력한 줄을 그대로 나눠 쓴다(없는 사건을 지어내지 않는다).
+  const rawLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const seen = new Set<string>();
+
+  const chapters: DraftChapter[] = groups.map((group, i) => {
+    const chunk = group.length ? group : rawLines.length ? rawLines : [text.trim()];
+    // 한 편이 한두 행으로 끝나지 않도록, 저자의 다른 문장을 이어 붙인다(문장을 새로 지어내지는 않는다).
+    const pool = [...chunk];
+    let cursor = 0;
+    while (pool.flatMap(poemLines).length < 4 && cursor < sentences.length) {
+      const extra = sentences[(i + cursor) % sentences.length];
+      if (!pool.includes(extra)) pool.push(extra);
+      cursor += 1;
+    }
+    const lines = pool.flatMap(poemLines).slice(0, 8);
+    // 다섯 행이 넘으면 가운데에서 한 번 띄우는다(두 연).
+    const content = lines.length >= 5
+      ? [...lines.slice(0, Math.ceil(lines.length / 2)), '', ...lines.slice(Math.ceil(lines.length / 2))].join('\n')
+      : lines.join('\n');
+    const word = keyword(chunk) ?? keyword(sentences);
+    let title = word
+      ? pick(TITLE_FORMS.poetry, seed + i * 13).replace('{w}', word)
+      : shortTitle(chunk[0] ?? '시');
+    if (seen.has(title)) title = shortTitle(chunk[0] ?? `${title} ${i + 1}`);
+    seen.add(title);
+    return { title, summary: (lines[0] ?? '').slice(0, 60), content };
+  });
+
+  const word = keyword(sentences);
+  const bookTitle = word ? pick(TITLE_FORMS.poetry, seed).replace('{w}', word) : shortTitle(sentences[0] ?? '시');
+  const [primary, secondary] = pick(PALETTES.poetry, seed + 3);
+
+  return {
+    title: bookTitle,
+    subtitle: pick(SUBTITLES.poetry, seed + 5),
+    logline: `${(sentences[0] ?? text.trim()).replace(/\s+/g, ' ').slice(0, 90)} — 여기서 시작한 시 ${n}편.`,
+    chapters,
+    coverStyle: COVER_STYLE.poetry,
+    primary,
+    secondary,
+  };
+}
+
 // ---------------------------------------------------------------- 모델 지시문
 // ---------------------------------------------------------------- 모델 지시문
 // 한 번에 다 쓰라고 하면 모델이 장을 짧게 끊는다. 그래서 설계도(제목·부제·장 제목)와
@@ -799,6 +876,17 @@ export const aiPlanSystem = (count = 4, genre = 'essay') => {
       '독자가 쓴 낱말과 사실을 살린다. 독자가 쓰지 않은 사건·인물·숫자를 지어내지 않는다.',
       '출력은 JSON 하나만. 설명·머리말·코드블록 없이 다음 형식:',
       '{"title":"...","subtitle":"...","logline":"...","chapters":[{"title":"Verse 1","summary":"한 줄 설명"}]}',
+    ].join('\n');
+  }
+  if (genre === 'poetry') {
+    return [
+      '너는 한국어 시집을 기획하는 시인이다. 독자가 적어 준 경험(또는 프롬프트)으로 짧은 시집의 설계도를 만든다.',
+      `시집 제목·부제·한 줄 소개를 짓고, 정확히 ${count}편의 시 제목과 그 시에 담을 이미지 한 줄을 정한다. 시는 쓰지 않는다.`,
+      '시 제목은 12자 이내. 서로 다른 제목이어야 하고, 제목만 읽어도 장면이 떠오르게 짓는다.',
+      '부제는 22자 이내, 한 줄 소개는 60자 이내.',
+      '독자가 쓴 낱말과 사실을 살린다. 독자가 쓰지 않은 사건·인물·숫자를 지어내지 않는다.',
+      '출력은 JSON 하나만. 설명·머리말·코드블록 없이 다음 형식:',
+      '{"title":"...","subtitle":"...","logline":"...","chapters":[{"title":"시 제목","summary":"이 시에 담을 이미지 한 줄"}]}',
     ].join('\n');
   }
   return [
@@ -841,20 +929,36 @@ const LYRICS_SYSTEM = [
   '가사만 출력한다. 해설·설명·따옴표·제목을 붙이지 않는다.',
 ].join('\n');
 
-export const aiChapterSystem = (genre = 'essay') => (genre === 'lyrics' ? LYRICS_SYSTEM : CHAPTER_SYSTEM);
+// 시: 행과 연, 함축과 여백이 이 장르의 핵심이다. 산문처럼 쓰면 시가 아니다.
+const POETRY_SYSTEM = [
+  '너는 한국어로 시를 쓰는 시인이다. 맡은 시 한 편만 쓴다.',
+  '시의 행만 출력한다. 제목·번호·설명·따옴표·JSON을 붙이지 않는다.',
+  '한 행은 4~14음절로 짧게. 한 편은 6~14행. 연(stanza)은 2~4개로 나누고 연 사이는 빈 줄 하나로 띄운다.',
+  '설명하지 않고 보여 준다. 감정을 직접 이름 붙이지 않고, 이미지와 여백으로 남긴다.',
+  '명사와 동사를 살린다. 형용사·부사는 꼭 필요한 곳에만 쓴다.',
+  '운율을 살린다. 행 끝 소리를 반복하거나 같은 문장 구조를 되풀이해 리듬을 만든다.',
+  '"여러분", "우리 모두", "결국" 같은 상투어와, 인생은 여행이다 같은 상투적 비유를 쓰지 않는다.',
+  '독자가 준 사실·인물·지명·사물만 쓴다. 새로운 사건을 지어내지 않는다.',
+  '앞 시의 마지막 이미지를 이어받되, 다음 시를 예고하지 않는다. 한 편 안에서 시작해 한 편 안에서 머문다.',
+].join('\n');
+
+export const aiChapterSystem = (genre = 'essay') =>
+  genre === 'lyrics' ? LYRICS_SYSTEM : genre === 'poetry' ? POETRY_SYSTEM : CHAPTER_SYSTEM;
 
 export function aiChapterUser(input: {
   text: string; genre: string; title: string; subtitle: string; logline: string;
   outline: { title: string; summary: string }[]; no: number; style?: string;
 }): string {
-  const unit = input.genre === 'lyrics' ? '파트' : '장';
+  const poetry = input.genre === 'poetry';
+  const lyrics = input.genre === 'lyrics';
+  const unit = lyrics ? '파트' : poetry ? '편' : '장';
   const list = input.outline.map((c, i) => `${i + 1}${unit}. ${c.title} — ${c.summary}`).join('\n');
-  const task = input.genre === 'lyrics'
-    ? `이번에 쓸 파트: ${input.no}${unit}. ${input.outline[input.no - 1]?.title ?? ''} — ${input.outline[input.no - 1]?.summary ?? ''}`
-    : `이번에 쓸 장: ${input.no}장. ${input.outline[input.no - 1]?.title ?? ''} — ${input.outline[input.no - 1]?.summary ?? ''}`;
-  const ask = input.genre === 'lyrics'
+  const task = `이번에 쓸 ${unit}: ${input.no}${unit}. ${input.outline[input.no - 1]?.title ?? ''} — ${input.outline[input.no - 1]?.summary ?? ''}`;
+  const ask = lyrics
     ? '이 파트의 가사만 4~8행으로 쓴다. 행 끝 라임을 맞춘다.'
-    : '이 장의 본문만 500~700자로 쓴다.';
+    : poetry
+      ? '이 시 한 편만 6~14행으로 쓴다. 연은 2~4개, 연 사이는 빈 줄 하나. 행 끝 소리를 살려 운율을 만든다.'
+      : '이 장의 본문만 500~700자로 쓴다.';
   return [
     `장르: ${genreLabel(input.genre)}`,
     `작품 제목: ${input.title}`,
@@ -872,7 +976,7 @@ export type BookPlan = { title: string; subtitle: string; logline: string; chapt
 
 // 설계도 JSON을 읽는다. 배열이 겹겹이 온 경우(모델이 자주 그러는)도 펴서 받는다.
 // count는 사용자가 고른 장수(2·4·6). 그만큼만 받고, 한 장 모자라면 받아 준다(나머지는 규칙 기반이 붙인다).
-export function parsePlan(raw: string, count = 4): BookPlan | null {
+export function parsePlan(raw: string, count = 4, unit = '장'): BookPlan | null {
   try {
     const body = raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
     const data = JSON.parse(body) as Record<string, unknown>;
@@ -893,7 +997,7 @@ export function parsePlan(raw: string, count = 4): BookPlan | null {
     if (chapters.length < Math.min(count, 2)) return null;
     const seen = new Set<string>();
     chapters.forEach((c, i) => {
-      if (seen.has(c.title)) c.title = `${i + 1}장`;
+      if (seen.has(c.title)) c.title = `${i + 1}${unit}`;
       seen.add(c.title);
     });
     return {
@@ -913,7 +1017,9 @@ export function cleanChapter(raw: string, genre = 'essay'): string {
   let text = raw.trim();
   text = text.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '');
   const lines = text.split('\n');
-  if (genre !== 'lyrics') {
+  if (genre === 'poetry') {
+    // 시에서는 짧은 첫 행이 곧 시의 시작이다. 어떤 행도 지우지 않는다(연 사이 빈 줄만 정리).
+  } else if (genre !== 'lyrics') {
     while (lines.length > 1) {
       const first = lines[0].trim();
       if (!first) { lines.shift(); continue; }

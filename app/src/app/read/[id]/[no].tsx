@@ -14,7 +14,7 @@ export default function Reader() {
   const { id, no } = useLocalSearchParams<{ id: string; no: string }>();
   const { session } = useAuth();
   const [ch, setCh] = useState<Ch | null>(null);
-  const [book, setBook] = useState<{ title: string; author_id: string } | null>(null);
+  const [book, setBook] = useState<{ title: string; author_id: string; subtitle: string | null } | null>(null);
   const [nextNo, setNextNo] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
@@ -32,11 +32,11 @@ export default function Reader() {
       // 차례(books.toc)는 누구나 볼 수 있고, 본문은 권한(1장 무료·체험권·구독)이 있을 때만 DB가 내준다
       const [{ data, error: e }, { data: b }] = await Promise.all([
         supabase.from('chapters').select('id,no,title,content').eq('book_id', id).eq('no', n).maybeSingle(),
-        supabase.from('books').select('toc,title,author_id').eq('id', id).single(),
+        supabase.from('books').select('toc,title,author_id,subtitle').eq('id', id).single(),
       ]);
       const toc = ((b?.toc ?? []) as { no: number }[]).map((t) => t.no);
       const next = toc.find((x) => x > n) ?? null;
-      if (b) setBook({ title: b.title as string, author_id: b.author_id as string });
+      if (b) setBook({ title: b.title as string, author_id: b.author_id as string, subtitle: (b.subtitle ?? null) as string | null });
       if (e) return setError(e.message);
       if (!data) {
         if (toc.includes(n)) setLocked(true);
@@ -69,6 +69,8 @@ export default function Reader() {
   if (!ch) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
   const mine = !!session && book?.author_id === session.user.id;
+  // 합본(여러 소스를 묶은 책)인지: 표지 디자인을 권하는 시점이 다릅니다.
+  const compiled = !!book?.subtitle && book.subtitle.includes('합본');
   const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };
   const blocks = ch.content.split(/\n{2,}|\n(?=## |> |\*\*\*)/);
 
@@ -246,19 +248,19 @@ export default function Reader() {
             </>
           )}
 
-          {/* 내가 만든 책이면 읽던 자리에서 바로 이어 간다: 질문으로 살 붙이기 → 표지 → 내보내기·투고 */}
+          {/* 내가 만든 작품이면: 이 한 편은 '소스'다. 고치거나, 책으로 묶는 쪽을 앞세운다.
+              표지는 매 편마다 만들 것이 아니라 한 권으로 묶은 뒤에 한 번만 잡으면 된다. */}
           {mine ? (
             <View style={{ marginTop: space.xl }}>
-              <Text style={[type.heading, { marginBottom: space.sm }]}>이 책으로 더 하기</Text>
+              <Text style={[type.heading, { marginBottom: space.sm }]}>이 작품으로 더 하기</Text>
+              <Button
+                label="📚 책으로 묶으러 가기"
+                onPress={() => router.push('/compile')}
+              />
               <Button
                 variant="secondary"
                 label="더 다듬기 · 질문으로 살 붙이기"
                 onPress={() => router.replace({ pathname: '/book/[id]/interview', params: { id } })}
-              />
-              <Button
-                variant="secondary"
-                label="표지 디자인"
-                onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
                 style={{ marginTop: space.sm }}
               />
               <Button
@@ -267,6 +269,26 @@ export default function Reader() {
                 onPress={() => router.replace({ pathname: '/book/[id]/publish', params: { id } })}
                 style={{ marginTop: space.sm }}
               />
+              <View style={{ marginTop: space.lg }}>
+                {compiled ? (
+                  <Button
+                    variant="secondary"
+                    label="표지 디자인 · 이 책 한 권"
+                    onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
+                  />
+                ) : (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
+                    hitSlop={8}
+                    style={{ paddingVertical: space.sm }}
+                  >
+                    <Text style={[type.small, { textDecorationLine: 'underline', textAlign: 'center' }]}>
+                      표지 디자인 · 묶은 뒤에 한 번만 해도 됩니다
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           ) : null}
         </View>

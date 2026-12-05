@@ -1,19 +1,31 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router/tabs';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts } from '../../lib/theme';
 
 // 앱을 열면 바로 '만들기'가 먼저 보인다(서재를 읽으러 온 사람이 아니면 대개 만들러 온다).
 export const unstable_settings = { initialRouteName: 'create' };
 
 export default function TabsLayout() {
+  // 안드로이드 3버튼 내비게이션에 이름표가 가리지 않도록 아래 여백을 기기에서 받아 온다.
+  const insets = useSafeAreaInsets();
+  const bottom = Math.max(insets.bottom, 10);
+
   return (
     <Tabs
       screenOptions={{
         headerShown: false,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
-        tabBarStyle: { backgroundColor: colors.paper, borderTopColor: colors.line },
-        tabBarLabelStyle: { fontFamily: fonts.sansMedium, fontSize: 11 },
+        tabBarStyle: {
+          backgroundColor: colors.paper,
+          borderTopColor: colors.line,
+          height: 58 + bottom,
+          paddingTop: 6,
+          paddingBottom: bottom,
+        },
+        tabBarLabelStyle: { fontFamily: fonts.sansMedium, fontSize: 11, marginBottom: 0 },
+        tabBarItemStyle: { paddingVertical: 2 },
         sceneStyle: { backgroundColor: colors.paper },
       }}
     >

@@ -11,12 +11,15 @@ import { colors, fonts, radius, space, type } from '../../lib/theme';
 // 수노처럼 한 화면에서 끝난다. 다만 순서가 중요하다:
 // 1) 작품 종류(장르) → 2) 분량 → 3) 스타일 → 4) 내용 → 버튼.
 // 분량과 스타일을 먼저 정하면, 내용을 넣는 순간 이미 '어떤 작품'이 될지 정해져 있다.
-const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'novel', 'practical', 'travel', 'philosophy', 'lyrics'];
+// 8개 장르를 4열 × 2줄로 딱 맞춘다. 모든 단추의 폭·높이가 같아야 지저분해 보이지 않는다.
+const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'novel', 'poetry', 'practical', 'travel', 'philosophy', 'lyrics'];
+const GENRE_COLUMNS = 4;
+const GENRE_GAP = 8;
 
-const LENGTHS: { key: string; count: number; label: string; sub: string; subLyrics: string }[] = [
-  { key: 'short', count: 2, label: '짧게', sub: '2장 · 가볍게', subLyrics: '2파트 · 후렴까지' },
-  { key: 'normal', count: 4, label: '보통', sub: '4장 · 단편', subLyrics: '4파트 · 한 곡' },
-  { key: 'long', count: 6, label: '길게', sub: '6장 · 중편', subLyrics: '6파트 · 풀버전' },
+const LENGTHS: { key: string; count: number; label: string; sub: string; subLyrics: string; subPoetry: string }[] = [
+  { key: 'short', count: 2, label: '짧게', sub: '2장 · 가볍게', subLyrics: '2파트 · 후렴까지', subPoetry: '시 2편 · 가볍게' },
+  { key: 'normal', count: 4, label: '보통', sub: '4장 · 단편', subLyrics: '4파트 · 한 곡', subPoetry: '시 4편 · 연작' },
+  { key: 'long', count: 6, label: '길게', sub: '6장 · 중편', subLyrics: '6파트 · 풀버전', subPoetry: '시 6편 · 시집' },
 ];
 
 const SAMPLES: { label: string; text: string }[] = [
@@ -52,6 +55,14 @@ const SAMPLES: { label: string; text: string }[] = [
 괜찮다고 말해도 목소린 떨려
 집으로 가는 길이 왜 이렇게 멀어`,
   },
+  {
+    label: '겨울 창가 (시)',
+    text: `창문에 서리가 앉는다
+손끝으로 한 줄을 긋는다
+그 너머로 아버지의 밭이 보인다
+눈은 내리지 않고
+나는 그 자리에 오래 서 있다`,
+  },
 ];
 
 // 단계 라벨: 작은 테라코타 번호 + 또렷한 제목 + 보조 설명(매거진 지면의 소제목처럼)
@@ -86,13 +97,18 @@ export default function Create() {
   const [error, setError] = useState<string | null>(null);
 
   const lyrics = genre === 'lyrics';
+  const poetry = genre === 'poetry';
   const length = LENGTHS.find((l) => l.key === lengthKey) ?? LENGTHS[1];
   const count = length.count;
-  const unit = lyrics ? '파트' : '장';
+  // 장르마다 부르는 단위가 다르다: 가사는 파트, 시는 편, 나머지는 장.
+  const countPhrase = lyrics ? `${count}개 파트` : poetry ? `시 ${count}편` : `${count}장`;
+  const countObject = lyrics ? `${countPhrase}를` : `${countPhrase}을`;
+  const lengthSub = lyrics ? length.subLyrics : poetry ? length.subPoetry : length.sub;
+  const sampleList = lyrics ? [SAMPLES[3], ...SAMPLES.slice(0, 2)] : poetry ? [SAMPLES[4], ...SAMPLES.slice(0, 2)] : SAMPLES;
 
   const steps = useMemo(
-    () => ['문장을 읽고 있어요', '장면을 고르고 있어요', '제목과 표지를 만들고 있어요', `${count}개의 ${unit}을 다듬고 있어요`],
-    [count, unit],
+    () => ['문장을 읽고 있어요', '장면을 고르고 있어요', '제목과 표지를 만들고 있어요', `${countObject} 다듬고 있어요`],
+    [countObject],
   );
 
   useEffect(() => {
@@ -102,6 +118,12 @@ export default function Create() {
   }, [busy, steps.length]);
 
   const genreNames = useMemo(() => ONESHOT_GENRES.map((key) => GENRES.find((g) => g.key === key) ?? { key, name: key, hint: '' }), []);
+  const genreRows = useMemo(() => {
+    const rows: typeof genreNames[] = [];
+    for (let i = 0; i < genreNames.length; i += GENRE_COLUMNS) rows.push(genreNames.slice(i, i + GENRE_COLUMNS));
+    return rows;
+  }, [genreNames]);
+  const genreHint = GENRES.find((g) => g.key === genre)?.hint ?? '';
 
   const make = async () => {
     if (busy) return;
@@ -149,7 +171,7 @@ export default function Create() {
         await supabase.from('chapters').insert({
           book_id: book.id,
           no: 1,
-          title: chapter?.title ?? `1${unit}`,
+          title: chapter?.title ?? `1${lyrics ? '파트' : poetry ? '편' : '장'}`,
           summary: '',
           content: chapter?.content ?? raw,
           source: 'ai_draft',
@@ -211,7 +233,7 @@ export default function Create() {
             {lyrics ? '가사를 쓰고 있어요…' : '작품을 엮고 있어요…'}
           </Text>
           <Text style={[type.small, { marginTop: space.xs, marginBottom: space.xl }]}>
-            {count}개의 {unit}을 만들고 있어요. {length.label} 분량, {GENRES.find((g) => g.key === genre)?.name ?? ''}.
+            {countObject} 만들고 있어요. {length.label} 분량, {GENRES.find((g) => g.key === genre)?.name ?? ''}.
           </Text>
           <View style={{ alignSelf: 'stretch' }}>
             {steps.map((label, i) => (
@@ -228,17 +250,6 @@ export default function Create() {
     );
   }
 
-  const pill = (on: boolean) => ({
-    paddingHorizontal: space.md,
-    paddingVertical: space.sm,
-    borderRadius: radius.pill,
-    borderWidth: 1,
-    borderColor: on ? colors.ink : colors.line,
-    backgroundColor: on ? colors.ink : colors.white,
-    marginRight: space.sm,
-    marginBottom: space.sm,
-  });
-
   return (
     <Screen>
       <View style={{ marginBottom: space.lg }}>
@@ -250,26 +261,50 @@ export default function Create() {
         </Text>
       </View>
 
-      {/* 1) 작품 종류 */}
+      {/* 1) 작품 종류 — 4열 × 2줄, 모든 칸의 폭·높이가 같다 */}
       <StepLabel no="01" title="작품 종류" />
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.md }}>
-        {genreNames.map((g) => {
-          const on = g.key === genre;
-          return (
-            <Pressable
-              key={g.key}
-              accessibilityRole="button"
-              accessibilityState={{ selected: on }}
-              onPress={() => setGenre(g.key as GenreKey)}
-              style={pill(on)}
-            >
-              <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: on ? colors.white : colors.ink }}>
-                {g.key === 'lyrics' ? '작사 (라임)' : g.name}
-              </Text>
-            </Pressable>
-          );
-        })}
+      <View style={{ marginBottom: space.xs }}>
+        {genreRows.map((row, rowIndex) => (
+          <View
+            key={`row-${rowIndex}`}
+            style={{ flexDirection: 'row', gap: GENRE_GAP, marginBottom: rowIndex === genreRows.length - 1 ? 0 : GENRE_GAP }}
+          >
+            {row.map((g) => {
+              const on = g.key === genre;
+              return (
+                <Pressable
+                  key={g.key}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: on }}
+                  onPress={() => setGenre(g.key as GenreKey)}
+                  style={{
+                    flex: 1,
+                    height: 46,
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: on ? colors.ink : colors.line,
+                    backgroundColor: on ? colors.ink : colors.white,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{ fontFamily: fonts.sansMedium, fontSize: 14, color: on ? colors.white : colors.ink }}
+                  >
+                    {g.name}
+                  </Text>
+                </Pressable>
+              );
+            })}
+            {/* 마지막 줄이 덜 찼을 때도 칸 폭이 같도록 빈 칸을 채운다. */}
+            {Array.from({ length: GENRE_COLUMNS - row.length }, (_, i) => (
+              <View key={`spacer-${rowIndex}-${i}`} style={{ flex: 1, height: 46 }} />
+            ))}
+          </View>
+        ))}
       </View>
+      <Text style={[type.small, { marginTop: space.sm, marginBottom: space.md }]}>{genreHint}</Text>
 
       {/* 2) 분량 */}
       <StepLabel no="02" title="분량" hint="짧게는 가볍게, 길게는 단편처럼" />
@@ -300,7 +335,7 @@ export default function Create() {
             >
               <Text style={{ fontFamily: fonts.sansBold, fontSize: 14, color: on ? colors.white : colors.ink }}>{l.label}</Text>
               <Text style={{ fontFamily: fonts.sans, fontSize: 11, marginTop: 2, color: on ? colors.line : colors.muted, textAlign: 'center' }}>
-                {lyrics ? l.subLyrics : l.sub}
+                {lengthSub}
               </Text>
             </Pressable>
           );
@@ -316,7 +351,7 @@ export default function Create() {
           borderColor: colors.line,
           borderRadius: radius.md,
           paddingHorizontal: space.md,
-          paddingVertical: space.sm,
+          paddingVertical: space.xs,
           marginBottom: space.md,
         }}
       >
@@ -326,16 +361,31 @@ export default function Create() {
           placeholder={
             lyrics
               ? '예) 타이트한 붐뱁 라임, 중독성 있는 후렴, 새벽 감성'
-              : '예) 담담한 수필 톤, 여백이 느껴지게, 짧은 문장으로'
+              : poetry
+                ? '예) 여백 많은 짧은 시, 일상의 말로, 이미지 중심으로'
+                : '예) 담담한 수필 톤, 여백이 느껴지게, 짧은 문장으로'
           }
           placeholderTextColor={colors.muted}
           maxLength={200}
-          style={{ minHeight: 44, fontFamily: fonts.sans, fontSize: 14, lineHeight: 21, color: colors.ink }}
+          // 안드로이드에서 글자의 아래쪽이 잘리지 않도록 높이와 위아래 여백을 넉넉히 준다.
+          style={{
+            minHeight: 54,
+            paddingVertical: 14,
+            fontFamily: fonts.sans,
+            fontSize: 14,
+            lineHeight: 20,
+            color: colors.ink,
+            textAlignVertical: 'center',
+          }}
         />
       </View>
 
       {/* 4) 내용 */}
-      <StepLabel no="04" title="내용" hint={lyrics ? '가사로 만들 장면·후렴 한 줄' : '내 경험 6문장 또는 프롬프트 한 줄'} />
+      <StepLabel
+        no="04"
+        title="내용"
+        hint={lyrics ? '가사로 만들 장면·후렴 한 줄' : poetry ? '시로 만들 장면·이미지 한 줄' : '내 경험 6문장 또는 프롬프트 한 줄'}
+      />
       <View
         style={{
           backgroundColor: colors.white,
@@ -355,7 +405,9 @@ export default function Create() {
           placeholder={
             lyrics
               ? '가사로 만들 이야기를 적어 주세요.\n\n예) 새벽 두 시 막차가 나를 두고 떠나 / 빈 승강장에 남은 건 내 그림자 하나'
-              : '프롬프트 한 줄 또는 내 경험 6문장을 자유롭게 적어 주세요.\n\n예) 이사 가던 날, 벽에 남은 액자 자국을 한참 봤다.'
+              : poetry
+                ? '시로 만들 장면이나 이미지를 적어 주세요.\n\n예) 겨울 창가에 앉은 서리, 그 너머로 보이던 아버지의 밭'
+                : '프롬프트 한 줄 또는 내 경험 6문장을 자유롭게 적어 주세요.\n\n예) 이사 가던 날, 벽에 남은 액자 자국을 한참 봤다.'
           }
           placeholderTextColor={colors.muted}
           multiline
@@ -368,7 +420,7 @@ export default function Create() {
 
       <Text style={[type.small, { marginTop: space.sm, marginBottom: space.sm }]}>이렇게 시작해 보세요</Text>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.md }}>
-        {(lyrics ? [SAMPLES[3], ...SAMPLES.slice(0, 2)] : SAMPLES).map((s) => (
+        {sampleList.map((s) => (
           <Pressable
             key={s.label}
             accessibilityRole="button"
@@ -412,8 +464,7 @@ export default function Create() {
       </Pressable>
 
       <Text style={[type.small, { textAlign: 'center', marginTop: space.sm }]}>
-        {GENRES.find((g) => g.key === genre)?.name ?? ''} · {count}
-        {unit} · {length.label}
+        {GENRES.find((g) => g.key === genre)?.name ?? ''} · {countPhrase} · {length.label}
       </Text>
 
       {!lyrics ? (
