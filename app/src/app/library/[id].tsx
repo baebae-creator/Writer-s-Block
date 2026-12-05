@@ -49,7 +49,7 @@ export default function LibraryBook() {
       supabase.from('books').select('toc,author_id').eq('id', id).single(),
       supabase
         .from('reviews')
-        .select('id,user_id,rating,comment,profiles(nickname)')
+        .select('id,user_id,rating,comment,profiles!reviews_user_id_fkey(nickname)')
         .eq('book_id', id)
         .order('created_at', { ascending: false })
         .limit(20),

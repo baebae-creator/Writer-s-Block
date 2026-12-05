@@ -40,7 +40,7 @@ export default function Publish() {
       const [{ data: b, error: e }, { data: c }] = await Promise.all([
         supabase
           .from('books')
-          .select('title,subtitle,status,visibility,cover_style,cover_primary,cover_secondary,profiles(nickname)')
+          .select('title,subtitle,status,visibility,cover_style,cover_primary,cover_secondary,profiles!books_author_id_fkey(nickname)')
           .eq('id', id)
           .single(),
         supabase.from('chapters').select('no,title,content,author_retention').eq('book_id', id).order('no'),

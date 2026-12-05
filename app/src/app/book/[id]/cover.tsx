@@ -31,7 +31,7 @@ export default function Cover() {
     (async () => {
       const { data: b, error: e } = await supabase
         .from('books')
-        .select('genre,title,subtitle,cover_style,cover_primary,cover_secondary,author_id,profiles(nickname)')
+        .select('genre,title,subtitle,cover_style,cover_primary,cover_secondary,author_id,profiles!books_author_id_fkey(nickname)')
         .eq('id', id)
         .single();
       if (e || !b) return setError(e?.message ?? '책을 찾을 수 없습니다.');
