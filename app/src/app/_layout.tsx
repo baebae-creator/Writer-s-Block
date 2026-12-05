@@ -8,6 +8,7 @@ import { useFonts } from 'expo-font';
 import { SplashScreen, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
+import { BackButton } from '../components/BackButton';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { initPurchases } from '../lib/purchases';
 import { colors, fonts } from '../lib/theme';
@@ -46,6 +47,9 @@ function RootStack() {
         headerShadowVisible: false,
         contentStyle: { backgroundColor: colors.paper },
         headerBackButtonDisplayMode: 'minimal',
+        // 안드로이드에서도 모든 하위 화면 왼쪽 위에 '←'가 항상 보이고 눌러지게 한다.
+        // 시스템 뒤로가기·제스처가 먹히지 않는 경우가 있어 화면 자체에 단추를 둔다.
+        headerLeft: () => <BackButton />,
       }}
     >
       {/* 로그인한 사람만 들어갈 수 있는 화면 */}
@@ -60,7 +64,7 @@ function RootStack() {
         <Stack.Screen name="book/[id]/cover" options={{ title: '표지' }} />
         <Stack.Screen name="book/[id]/publish" options={{ title: '완성 · 공개' }} />
         <Stack.Screen name="library/[id]" options={{ title: '' }} />
-        <Stack.Screen name="read/[id]/[no]" options={{ title: '' }} />
+        <Stack.Screen name="read/[id]/[no]" options={{ title: '', headerLeft: () => <BackButton /> }} />
         <Stack.Screen name="subscribe" options={{ title: '구독', presentation: 'modal' }} />
         <Stack.Screen name="delete-account" options={{ title: '계정 삭제' }} />
         <Stack.Screen name="feedback" options={{ title: '의견 보내기', presentation: 'modal' }} />

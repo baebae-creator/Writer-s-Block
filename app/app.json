@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "경험서재",
+    "name": "글로",
     "slug": "gyeongheom-seojae",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -12,9 +12,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#F6F1E8",
+        "backgroundColor": "#F5EFE6",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
@@ -38,9 +37,9 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "imageWidth": 200,
+          "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#F6F1E8"
+          "backgroundColor": "#FBF8F3"
         }
       ]
     ],

@@ -49,5 +49,17 @@ export type OneShotResult = {
   ai: 'on' | 'off';
 };
 
-export const oneShotBook = (bookId: string, text: string, genre: string) =>
-  call<OneShotResult>({ mode: 'one_shot', book_id: bookId, text, genre });
+export const oneShotBook = (
+  bookId: string,
+  text: string,
+  genre: string,
+  options: { chapterCount?: number; stylePrompt?: string } = {},
+) =>
+  call<OneShotResult>({
+    mode: 'one_shot',
+    book_id: bookId,
+    text,
+    genre,
+    chapter_count: options.chapterCount,
+    style_prompt: options.stylePrompt,
+  });

@@ -7,11 +7,11 @@ import { useAccess } from '../lib/access';
 import { buy, loadPlans, manageSubscription, paymentsReady, PRIVACY_URL, restore, TERMS_URL, type Plan } from '../lib/purchases';
 import { colors, space, type } from '../lib/theme';
 
-// 구독 화면: 월 3,000원 / 연 30,000원. 무료 체험(매달 책 3권)은 구독 없이도 쓸 수 있다.
+// 구독 화면: 글로 Pro · 월 3,000원(연 30,000원). 무료 체험(매달 책 3권)은 구독 없이도 쓸 수 있다.
 export default function Subscribe() {
   const { access, reload } = useAccess();
   const [plans, setPlans] = useState<Plan[] | null>(null);
-  const [pick, setPick] = useState<'monthly' | 'yearly'>('yearly');
+  const [pick, setPick] = useState<'monthly' | 'yearly'>('monthly');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +59,7 @@ export default function Subscribe() {
     return (
       <Screen>
         <Title sub={access.expires_at ? `${new Date(access.expires_at).toLocaleDateString('ko-KR')}까지 이용` : undefined}>
-          구독 중입니다
+          글로 Pro 구독 중
         </Title>
         <Card>
           <Text style={type.body}>서재의 모든 책을 끝까지 읽을 수 있습니다.</Text>
@@ -71,7 +71,17 @@ export default function Subscribe() {
 
   return (
     <Screen>
-      <Title sub="경험으로 쓴 책을 끝까지">서재 구독</Title>
+      <Text style={[type.brand, { marginBottom: space.sm }]}>GLOW · 글로</Text>
+      <Title sub="월 3,000원 · 무제한 작품 생성">글로 Pro</Title>
+
+      <Card>
+        <Text style={[type.label, { marginBottom: space.sm }]}>글로 Pro에 포함되는 것</Text>
+        {['무제한 작품 생성 (분량·스타일 그대로)', '스타일·장르 전체 열림', 'PDF·EPUB 내보내기 · 투고'].map((line) => (
+          <Text key={line} style={[type.body, { marginBottom: space.xs }]}>
+            · {line}
+          </Text>
+        ))}
+      </Card>
 
       <Card style={{ backgroundColor: colors.tint, borderColor: colors.tint }}>
         <Text style={type.label}>무료 체험 · 이번 달 {access.free_left}/{access.free_total}권 남음</Text>

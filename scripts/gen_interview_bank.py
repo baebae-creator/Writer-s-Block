@@ -28,7 +28,18 @@ for out in [ROOT / "app/src/lib/interviewBank.ts", ROOT / "app/supabase/function
     print("wrote", out.relative_to(ROOT))
 
 # ---- 앱 전용: 장르별 목차 구조·장 단위 (원본 genres.py)
-from book_publisher_mcp.server import MATERIAL_TYPES  # noqa: E402
+try:
+    from book_publisher_mcp.server import MATERIAL_TYPES  # noqa: E402
+except ModuleNotFoundError:  # MCP 서버 패키지 없이도 생성되도록(값은 server.py와 같다)
+    MATERIAL_TYPES = {
+        "scene": "장면: 특정 시간·장소에서 일어난 구체적 사건(감각 디테일 포함)",
+        "person": "인물: 이야기 속 사람과 그 사람의 말버릇·행동",
+        "emotion": "감정: 그때와 지금의 감정, 그 사이의 거리",
+        "insight": "통찰: 경험이 남긴 원칙·믿음·질문",
+        "quote": "말: 실제로 들은 말, 저자가 한 인상적인 표현(원문 그대로)",
+        "object": "사물·장소: 상징이 될 수 있는 물건이나 공간",
+        "fact": "사실·숫자: 날짜, 금액, 통계 등 확인이 필요한 정보",
+    }
 from book_publisher_mcp.cover import DEFAULT_STYLE as COVER_DEFAULT, STYLES as COVER_STYLES  # noqa: E402
 
 data = {

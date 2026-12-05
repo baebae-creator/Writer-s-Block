@@ -140,7 +140,8 @@ export default function SignIn() {
   return (
     <Screen>
       <View style={{ marginTop: space.xxl * 2 }}>
-        <Title sub="당신의 경험이 한 권의 책이 됩니다">경험서재</Title>
+        <Text style={[type.brand, { marginBottom: space.sm }]}>GLOW</Text>
+        <Title sub="당신의 경험이 한 권의 책이 됩니다">글로</Title>
       </View>
       {mode === 'up' ? (
         <Field label="필명" value={nickname} onChangeText={setNickname} placeholder="서재에 표시될 이름" />
