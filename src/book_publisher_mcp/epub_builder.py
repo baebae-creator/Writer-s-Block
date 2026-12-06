@@ -20,8 +20,8 @@ body { font-family: serif; line-height: 1.8; margin: 0 5%; word-break: keep-all;
 h1 { font-size: 1.4em; margin: 2.5em 0 1.5em; }
 h2 { font-size: 1.15em; margin: 1.8em 0 0.8em; }
 p { text-indent: 1em; margin: 0 0 0.4em; text-align: justify; }
-p.poem { text-indent: 0; text-align: left; margin: 0; }
-p.kids { text-indent: 0; text-align: center; font-size: 1.3em; }
+p.poem { text-indent: 0; text-align: left; margin: 0 0 1em; line-height: 1.9; }
+p.kids { text-indent: 0; text-align: center; font-size: 1.3em; margin: 0 0 0.6em; }
 p.break { text-indent: 0; text-align: center; margin: 1.2em 0; }
 p.sc-head { text-indent: 0; font-family: sans-serif; font-weight: bold; background: #eee; padding: 0.2em 0.4em; margin-top: 1.4em; }
 p.sc-act { text-indent: 0; }
