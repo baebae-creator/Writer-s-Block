@@ -16,9 +16,36 @@ export type WritingHelp = { output: string; generation_id: string | null; model:
 
 async function call<T>(body: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke('ai', { body });
-  if (error) throw new Error(error.message ?? 'AI 요청에 실패했습니다.');
-  if (data?.error) throw new Error(data.error);
+  if (error) {
+    // 서버가 402로 돌려준 '오늘 무료 작품 다 씀'은 code를 살려서 던진다(앱이 구독 화면으로 안내).
+    const hit = await dailyLimitFrom(error);
+    if (hit) throw hit;
+    throw new Error(error.message ?? 'AI 요청에 실패했습니다.');
+  }
+  if (data?.error) {
+    const e = new Error(data.error) as Error & { code?: string; daily?: unknown };
+    if (data.code) e.code = data.code;
+    if (data.daily) e.daily = data.daily;
+    throw e;
+  }
   return data as T;
+}
+
+const LIMIT_TEXT = '오늘 무료 작품 만들기(하루 1회)를 다 썼어요. 글로 Pro로는 작품을 무제한으로 만들 수 있어요.';
+
+/** functions.invoke가 non-2xx를 돌려줄 때 본문({code:'daily_free_limit'})을 읽어 전용 오류로 바꾼다. */
+async function dailyLimitFrom(error: unknown): Promise<(Error & { code: string }) | null> {
+  const ctx = (error as { context?: Response }).context;
+  if (!ctx || typeof ctx.clone !== 'function') return null;
+  try {
+    const payload = (await ctx.clone().json()) as { code?: string; error?: string; message?: string };
+    if (payload?.code !== 'daily_free_limit') return null;
+    const e = new Error(payload.error ?? payload.message ?? LIMIT_TEXT) as Error & { code: string };
+    e.code = 'daily_free_limit';
+    return e;
+  } catch {
+    return null;
+  }
 }
 
 export const nextInterviewStep = (bookId: string) =>

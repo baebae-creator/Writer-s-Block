@@ -8,7 +8,7 @@ export const unstable_settings = { initialRouteName: 'create' };
 
 export default function TabsLayout() {
   // 안드로이드 3버튼 내비게이션에 이름표가 가리지 않도록 아래 여백을 기기에서 받아 온다.
-  // 높이는 아이콘+이름표가 들어가고도 남게(58 → 66) 잡고, 아래 여백을 한 번 더 둔다.
+  // 아이콘+이름표 위아래로 숨 쉴 자리를 넉넉히 준다(라벨이 아래 테두리에 붙지 않게).
   const insets = useSafeAreaInsets();
   const bottom = Math.max(insets.bottom, 12);
 
@@ -21,12 +21,12 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: colors.paper,
           borderTopColor: colors.line,
-          height: 64 + bottom,
-          paddingTop: 8,
-          paddingBottom: bottom + 4,
+          height: 68 + bottom,
+          paddingTop: 10,
+          paddingBottom: bottom + 8,
         },
-        tabBarLabelStyle: { fontFamily: fonts.sansMedium, fontSize: 11, marginBottom: 2 },
-        tabBarItemStyle: { paddingVertical: 4 },
+        tabBarLabelStyle: { fontFamily: fonts.sansMedium, fontSize: 11, marginBottom: 0 },
+        tabBarItemStyle: { paddingVertical: 2 },
         sceneStyle: { backgroundColor: colors.paper },
       }}
     >

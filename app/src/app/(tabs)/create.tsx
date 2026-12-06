@@ -1,10 +1,13 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../components/ContinueSheet';
-import { ErrorText, Screen } from '../../components/ui';
+import { Button, ErrorText, Screen } from '../../components/ui';
 import { planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
+import {
+  claimCreation, DAILY_LIMIT_MESSAGE, dailyLimitReached, fetchCreationStatus, isDailyLimitError, useCreationStatus,
+} from '../../lib/creation';
 import { countObject, countPhrase, lengthGroups, type LengthKey } from '../../lib/lengths';
 import { GENRES, type GenreKey } from '../../lib/genres';
 import { composeStylePrompt, stylePresetsFor } from '../../lib/stylePresets';
@@ -78,13 +81,17 @@ export default function Create() {
   const [styleText, setStyleText] = useState('');
   const [picks, setPicks] = useState<string[]>([]);
   const [styleOpen, setStyleOpen] = useState(false);
-  const [planFirst, setPlanFirst] = useState(true);
+  const [planFirst, setPlanFirst] = useState(false);
   const [busyKind, setBusyKind] = useState<'write' | 'toc'>('write');
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<WriteProgress | null>(null);
+  // 무료는 하루 1작품. 오늘 몫을 다 썼으면 만들기 전에 글로 Pro로 안내한다.
+  const { status: daily, reload: reloadDaily } = useCreationStatus();
+  const [paywall, setPaywall] = useState<{ body?: string } | null>(null);
+  const limited = dailyLimitReached(daily);
 
   // 이어 쓰기: 내 책장에서 작품 고르기
   const [books, setBooks] = useState<ShelfBook[] | null>(null);
@@ -106,6 +113,7 @@ export default function Create() {
   const stylePrompt = composeStylePrompt(pickedTexts, styleText);
   // 긴 글(4장 이상)은 목차부터 짜고 1장씩 쓰는 것이 기본이다. 1~2장은 그냥 한 번에 쓴다.
   const longEnough = count >= 4;
+  // 목차 먼저는 장편(단행본 150장+)에서만 고르는 선택지다. 기본은 바로 만들기(툭 툭).
   const willPlanToc = longEnough && planFirst;
   const unit = lyrics ? '파트' : poetry ? '편' : '장';
 
@@ -197,9 +205,17 @@ export default function Create() {
     setStep(0);
     setBusyKind(willPlanToc ? 'toc' : 'write');
     setProgress({ written: 0, total: count, writing: [1, Math.min(count, 4)] });
+    let createdId: string | null = null;
 
     try {
       const current = await ensureSession();
+
+      // 무료는 하루 1작품. 오늘 몫을 다 썼으면 작품을 열기 전에 구독으로 안내한다.
+      if (dailyLimitReached(await fetchCreationStatus())) {
+        setBusy(false);
+        setPaywall({ body: DAILY_LIMIT_MESSAGE });
+        return;
+      }
 
       // 작품을 먼저 열고(제목은 곧 바뀐다), 서버가 제목·표지·장들을 채운다.
       const { data: book, error: bookError } = await supabase
@@ -214,6 +230,17 @@ export default function Create() {
         .select('id')
         .single();
       if (bookError || !book) throw new Error(bookError?.message ?? '작품을 열지 못했어요.');
+      createdId = book.id;
+
+      // 오늘 몫을 서버에 잡는다(원자적). 다른 기기에서 먼저 썼으면 여기서 막히고 연 책은 지운다.
+      const claim = await claimCreation(book.id);
+      reloadDaily();
+      if (claim && !claim.allowed) {
+        await supabase.from('books').delete().eq('id', book.id);
+        setBusy(false);
+        setPaywall({ body: claim.message ?? DAILY_LIMIT_MESSAGE });
+        return;
+      }
 
       // 목차 먼저: 본문을 한꺼번에 쓰지 않고, 제목·줄거리만 받아 목차 화면으로 넘긴다.
       // 거기서 고치고, 순서를 바꾸고, '1장씩' 쓰면 된다.
@@ -221,7 +248,10 @@ export default function Create() {
         const plan = await planToc(book.id, raw, genre, {
           chapterCount: count,
           stylePrompt,
-        }).catch(() => null);
+        }).catch((e) => {
+          if (isDailyLimitError(e)) throw e;
+          return null;
+        });
         setBusy(false);
         if (plan && plan.chapters.length) {
           router.replace({ pathname: '/book/[id]/toc', params: { id: book.id } });
@@ -237,15 +267,19 @@ export default function Create() {
       }
 
       let result = null as Awaited<ReturnType<typeof writeNewBook>> | null;
+      let writeError: unknown = null;
       try {
         result = await writeNewBook(book.id, raw, genre, {
           count,
           stylePrompt,
           onProgress: setProgress,
         });
-      } catch {
+      } catch (e) {
+        writeError = e;
         result = null;
       }
+      // 서버가 '오늘 무료 작품 다 씀'으로 막았으면 여기서 멈추고 구독으로 안내한다(빈 책은 지운다).
+      if (writeError && isDailyLimitError(writeError)) throw writeError;
 
       // 서버가 한 장도 저장하지 못했으면 앱이 마저 채운다. 그래도 작품은 열린다.
       if (!result || !result.chapters.length) {
@@ -272,6 +306,13 @@ export default function Create() {
       router.replace({ pathname: '/read/[id]/[no]', params: { id: book.id, no: '1' } });
     } catch (e) {
       setBusy(false);
+      // 서버도 '오늘 무료 작품 다 씀'으로 막았다면 연 책을 지우고 구독으로 안내한다.
+      if (isDailyLimitError(e)) {
+        if (createdId) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
+        reloadDaily();
+        setPaywall({ body: e instanceof Error ? e.message : DAILY_LIMIT_MESSAGE });
+        return;
+      }
       setError(e instanceof Error ? e.message : '작품을 만들지 못했어요. 다시 한 번 눌러 주세요.');
     }
   };
@@ -287,6 +328,11 @@ export default function Create() {
       current = await ensureSession();
     } catch (e) {
       setError(e instanceof Error ? e.message : '지금은 시작할 수 없어요.');
+      return;
+    }
+    // 단계별로 쓰는 길도 '새 작품'이다. 무료는 하루 1작품까지만.
+    if (dailyLimitReached(await fetchCreationStatus())) {
+      setPaywall({ body: DAILY_LIMIT_MESSAGE });
       return;
     }
     setError(null);
@@ -305,6 +351,14 @@ export default function Create() {
     setBusy(false);
     if (e || !data) {
       setError(e?.message ?? '책을 열지 못했어요.');
+      return;
+    }
+    // 오늘 몫을 서버에 잡는다. 이미 다른 작품으로 썼다면 연 책을 지우고 구독으로 안내한다.
+    const claim = await claimCreation(data.id);
+    reloadDaily();
+    if (claim && !claim.allowed) {
+      await supabase.from('books').delete().eq('id', data.id);
+      setPaywall({ body: claim.message ?? DAILY_LIMIT_MESSAGE });
       return;
     }
     setText('');
@@ -602,17 +656,19 @@ export default function Create() {
                   onPress={() => pickGroup(g.key)}
                   style={{
                     flex: 1,
-                    height: 48,
+                    minHeight: 62,
+                    paddingVertical: 10,
                     borderRadius: radius.md,
                     borderWidth: 1,
                     borderColor: on ? colors.ink : colors.line,
                     backgroundColor: on ? colors.ink : colors.white,
                     alignItems: 'center',
                     justifyContent: 'center',
+                    gap: 3,
                   }}
                 >
-                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 14, color: on ? colors.white : colors.ink }}>{g.label}</Text>
-                  <Text style={{ fontFamily: fonts.sans, fontSize: 11, marginTop: 1, color: on ? colors.line : colors.muted }}>{span}</Text>
+                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 14, lineHeight: 19, color: on ? colors.white : colors.ink }}>{g.label}</Text>
+                  <Text style={{ fontFamily: fonts.sans, fontSize: 11, lineHeight: 16, color: on ? colors.line : colors.muted }}>{span}</Text>
                 </Pressable>
               );
             })}
@@ -667,11 +723,20 @@ export default function Create() {
                 }}
               >
                 <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: planFirst ? colors.accent : colors.muted }}>
-                  {planFirst ? '✓ ' : ''}목차 먼저
+                  {planFirst ? '✓ ' : ''}목차 먼저 (장편)
                 </Text>
               </Pressable>
             ) : null}
           </View>
+
+          {/* 목차 먼저는 장편에서만 — 기본은 바로 만들기 */}
+          {longEnough ? (
+            <Text style={[type.small, { marginTop: -space.xs, marginBottom: space.md }]}>
+              {planFirst
+                ? '제목·줄거리 목차를 먼저 짜고, 장은 나중에 한 장씩 씁니다.'
+                : '바로 만들기가 기본이에요. 단행본처럼 아주 길게(150장 이상) 쓸 때만 목차 먼저를 켜세요.'}
+            </Text>
+          ) : null}
 
           {/* 내 글 — 화면 가운데의 큰 입력칸 */}
           <View
@@ -740,6 +805,31 @@ export default function Create() {
 
           <ErrorText message={error} />
 
+          {/* 오늘 무료 작품 생성 상태 — 누르면 글로 Pro 안내 */}
+          {daily && !daily.pro ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push({ pathname: '/subscribe', params: { reason: 'daily' } })}
+              style={{
+                alignSelf: 'center',
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 32,
+                paddingHorizontal: space.md,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: limited ? colors.accent : colors.line,
+                backgroundColor: limited ? colors.tint : colors.white,
+                marginBottom: space.sm,
+              }}
+            >
+              <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: limited ? colors.accent : colors.muted }}>
+                {limited ? `오늘 무료 작품 ${daily.used}/${daily.limit} 사용` : `오늘 무료 작품 ${daily.used}/${daily.limit}`}
+                {' · '}Pro는 무제한 ›
+              </Text>
+            </Pressable>
+          ) : null}
+
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ disabled: busy }}
@@ -781,6 +871,39 @@ export default function Create() {
           }}
         />
       ) : null}
+
+      <PaywallSheet visible={!!paywall} body={paywall?.body} onClose={() => setPaywall(null)} />
     </Screen>
+  );
+}
+
+// 오늘 무료 작품을 다 쓴 뒤 — 조용히 막지 않고 글로 Pro로 안내한다.
+function PaywallSheet({ visible, body, onClose }: { visible: boolean; body?: string; onClose: () => void }) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={onClose}
+        style={{ flex: 1, backgroundColor: 'rgba(26,24,22,0.45)', justifyContent: 'center', padding: space.xl }}
+      >
+        <Pressable onPress={() => {}} style={{ backgroundColor: colors.paper, borderRadius: radius.lg, padding: space.xl }}>
+          <Text style={type.brand}>GLOW · 글로 PRO</Text>
+          <Text style={[type.title, { marginTop: space.sm }]}>오늘 무료 작품은{`\n`}다 만들었어요</Text>
+          <Text style={[type.body, { marginTop: space.sm }]}>{body ?? DAILY_LIMIT_MESSAGE}</Text>
+          <View style={{ marginTop: space.lg }}>
+            <Button
+              label="글로 Pro 보기 · 월 3,000원"
+              onPress={() => {
+                onClose();
+                router.push({ pathname: '/subscribe', params: { reason: 'daily' } });
+              }}
+            />
+            <Pressable accessibilityRole="button" onPress={onClose} style={{ paddingVertical: space.md }}>
+              <Text style={[type.small, { textAlign: 'center' }]}>내일 다시 만들기</Text>
+            </Pressable>
+          </View>
+        </Pressable>
+      </Pressable>
+    </Modal>
   );
 }
