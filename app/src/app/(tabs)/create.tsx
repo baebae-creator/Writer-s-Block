@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../components/ContinueSheet';
 import { Button, ErrorText, Screen } from '../../components/ui';
-import { isSafetyBlockedError, planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
+import { isAiLimitError, isSafetyBlockedError, planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
 import {
   claimCreation, DAILY_LIMIT_MESSAGE, dailyLimitReached, fetchCreationStatus, isDailyLimitError, releaseCreation,
@@ -250,7 +250,7 @@ export default function Create() {
           chapterCount: count,
           stylePrompt,
         }).catch((e) => {
-          if (isDailyLimitError(e) || isSafetyBlockedError(e)) throw e;
+          if (isDailyLimitError(e) || isSafetyBlockedError(e) || isAiLimitError(e)) throw e;
           return null;
         });
         setBusy(false);
@@ -280,22 +280,23 @@ export default function Create() {
         result = null;
       }
       // 서버가 '오늘 무료 작품 다 씀'·'안전 정책'으로 막았으면 여기서 멈추고 알린다(빈 책은 지운다).
-      if (writeError && (isDailyLimitError(writeError) || isSafetyBlockedError(writeError))) throw writeError;
+      if (writeError && (isDailyLimitError(writeError) || isSafetyBlockedError(writeError) || isAiLimitError(writeError))) {
+        throw writeError;
+      }
 
-      // 서버가 한 장도 저장하지 못했으면 앱이 마저 채운다. 그래도 작품은 열린다.
+      // 서버가 한 장도 쓰지 못했으면 원문을 1장으로 붙이지 않는다. 이유를 그대로 알리고 오늘 몫을 돌려준다.
       if (!result || !result.chapters.length) {
-        const chapter = result?.chapters?.[0];
-        await supabase.from('chapters').insert({
-          book_id: book.id,
-          no: 1,
-          title: chapter?.title ?? `1${unit}`,
-          summary: '',
-          content: chapter?.content ?? raw,
-          source: 'ai_draft',
-        });
-        if (result?.title) await supabase.from('books').update({ title: result.title, logline: result.logline }).eq('id', book.id);
-        Alert.alert('작품을 열었어요', result?.notice ?? 'AI가 지금 응답하지 않아 적어 주신 문장으로 첫 장을 만들었어요.');
-      } else if (result.written < count) {
+        const freed = await releaseCreation(book.id);
+        if (freed) await supabase.from('books').delete().eq('id', book.id).then(() => undefined, () => undefined);
+        reloadDaily();
+        setBusy(false);
+        setError(
+          result?.notice ??
+            'AI가 지금 글을 쓰지 못했어요. 잠시 후 다시 시도해 주세요. (적어 주신 글은 그대로 붙이지 않았어요.)',
+        );
+        return;
+      }
+      if (result.written > 0 && result.written < count) {
         Alert.alert(
           `${result.written}${unit}까지 썼어요`,
           result.notice ?? '잠시 후 이어 쓰기로 남은 장을 마저 쓸 수 있어요.',
@@ -314,8 +315,8 @@ export default function Create() {
         setPaywall({ body: e instanceof Error ? e.message : DAILY_LIMIT_MESSAGE });
         return;
       }
-      // 안전 정책에 걸렸으면 오늘 몫을 돌려주고(아무 장도 안 썼을 때) 바로 다시 시도할 수 있게 한다.
-      if (isSafetyBlockedError(e)) {
+      // 안전 정책·AI 한도로 아무 글도 못 썼으면 오늘 몫을 돌려주고(장이 없을 때) 바로 다시 시도할 수 있게 한다.
+      if (isSafetyBlockedError(e) || isAiLimitError(e)) {
         if (createdId) {
           const freed = await releaseCreation(createdId);
           if (freed) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);

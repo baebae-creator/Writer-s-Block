@@ -267,39 +267,53 @@ export class SafetyBlockError extends Error {
 
 async function callGemini(model: string, system: string, user: string, maxTokens: number, jsonOut: boolean): Promise<string | null> {
   if (!GEMINI_KEY) return null;
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
-        safetySettings: SAFETY_SETTINGS,
-        generationConfig: {
-          maxOutputTokens: maxTokens,
-          temperature: 0.9,
-          ...(jsonOut ? { responseMimeType: 'application/json' } : {}),
-        },
-      }),
-    },
-  );
-  if (!res.ok) {
-    console.error('gemini error', res.status, await res.text());
-    return null;
+  // 무료 등급은 짧은 사이에 여러 번 부르면 429·503을 돌려준다. 잠깐 쉬었다 다시 부른다.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: 'user', parts: [{ text: user }] }],
+          safetySettings: SAFETY_SETTINGS,
+          generationConfig: {
+            maxOutputTokens: maxTokens,
+            temperature: 0.9,
+            ...(jsonOut ? { responseMimeType: 'application/json' } : {}),
+          },
+        }),
+      },
+    );
+    if (!res.ok) {
+      const body = await res.text();
+      console.error('gemini error', res.status, body.slice(0, 300));
+      if ([429, 500, 502, 503, 504].includes(res.status) && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 1200 + attempt * 1500));
+        continue;
+      }
+      return null;
+    }
+    const data = await res.json();
+    const parts = data?.candidates?.[0]?.content?.parts ?? [];
+    const text = parts.map((p: { text?: string }) => p.text ?? '').join('').trim();
+    if (!text) {
+      const finish = data?.candidates?.[0]?.finishReason as string | undefined;
+      const blockReason = data?.promptFeedback?.blockReason as string | undefined;
+      console.error('gemini empty', JSON.stringify(finish ?? blockReason ?? {}));
+      const blocked = !!blockReason || (!!finish && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(finish));
+      if (blocked) throw new SafetyBlockError(blockReason ?? finish);
+      // 토큰 한도로 잘린 경우 등 — 한 번 더 시도해 본다.
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 800));
+        continue;
+      }
+      return null;
+    }
+    return text;
   }
-  const data = await res.json();
-  const parts = data?.candidates?.[0]?.content?.parts ?? [];
-  const text = parts.map((p: { text?: string }) => p.text ?? '').join('').trim();
-  if (!text) {
-    const finish = data?.candidates?.[0]?.finishReason as string | undefined;
-    const blockReason = data?.promptFeedback?.blockReason as string | undefined;
-    console.error('gemini empty', JSON.stringify(finish ?? blockReason ?? {}));
-    const blocked = !!blockReason || !!finish && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(finish);
-    if (blocked) throw new SafetyBlockError(blockReason ?? finish);
-    return null;
-  }
-  return text;
+  return null;
 }
 
 // 키가 있는 제공자를 골라 글을 받아온다. 둘 다 없거나 실패하면 null(부르는 쪽이 규칙 기반으로 대신한다).
@@ -810,10 +824,10 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
       .filter((c) => c.no >= startNo && c.no <= endNo);
     notice = 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.';
   } else if (!aiAllowed) {
-    return batchPayload(db, book.id, {
-      meta, outline, chapters: [], startNo, total, model, saved: false, aiUsed: true,
-      notice: '오늘 AI 사용 한도를 다 써서 지금은 장을 쓸 수 없어요. 내일 이어 쓰면 됩니다.',
-    });
+    return {
+      error: '오늘 AI 글쓰기 한도에 닿았어요. 내일 다시 시도해 주세요.',
+      code: 'ai_daily_limit',
+    };
   } else {
     if (!sent || sent.length < total) {
       const planned = await planNew(genre, total, text, stylePrompt);
@@ -856,7 +870,8 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
       tail,
       existingTitles: existing.map((c) => `${c.no}${unit}. ${c.title}`),
       // 처음 묶음에서만 규칙 기반으로 빈 칸을 채운다(나중 묶음은 말통이 달라지므로 채우지 않고 다시 부른다).
-      allowTemplateFill: startNo === 1 && total <= 6,
+      // 단, AI가 켜져 있는데 실패한 경우에는 채우지 않는다 — 적어 준 문장을 그대로 붙이면 안 되니까.
+      allowTemplateFill: !AI_ON && startNo === 1 && total <= 6,
     });
     prepared = wrote.prepared;
     if (wrote.model !== 'rule-based') model = wrote.model;
@@ -914,10 +929,10 @@ async function continueBook(db: SupabaseClient, userId: string, book: Book, styl
     });
   }
   if (!aiAllowed) {
-    return batchPayload(db, book.id, {
-      meta, outline: [], chapters: [], startNo, total, model: 'rule-based', saved: false, aiUsed: true,
-      notice: '오늘 AI 사용 한도를 다 써서 이어 쓰지 못해요. 내일 이어 쓰면 됩니다.',
-    });
+    return {
+      error: '오늘 AI 글쓰기 한도에 닿았어요. 내일 다시 이어 쓸 수 있어요.',
+      code: 'ai_daily_limit',
+    };
   }
 
   // 1) 문체 지문 — 이미 쓴 마지막 두 장에서 시점·어미·호흡·반복 표현을 뽑는다.

@@ -37,6 +37,10 @@ const LIMIT_TEXT = '오늘 무료 작품 만들기(하루 1회)를 다 썼어요
 export const isSafetyBlockedError = (e: unknown): boolean =>
   !!e && typeof e === 'object' && (e as { code?: string }).code === 'safety_blocked';
 
+/** 오늘 AI 글쓰기 한도(서버 AI_DAILY_LIMIT)에 닿았는지. */
+export const isAiLimitError = (e: unknown): boolean =>
+  !!e && typeof e === 'object' && (e as { code?: string }).code === 'ai_daily_limit';
+
 /** functions.invoke가 non-2xx를 돌려줄 때 본문({code:'daily_free_limit'})을 읽어 전용 오류로 바꾼다. */
 async function dailyLimitFrom(error: unknown): Promise<(Error & { code: string }) | null> {
   const ctx = (error as { context?: Response }).context;
