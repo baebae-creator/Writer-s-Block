@@ -9,7 +9,15 @@ const LABEL = { pdf: 'PDF (전자책)', epub: 'EPUB (전자책 서점용)', cove
 
 // 책 파일 받기: 출판 MCP 엔진으로 표지·PDF·EPUB을 만든다. 링크는 1시간 동안 유효하다.
 // 만든 결과는 바깥(투고 화면)에도 알려 준다 — 투고 메일 본문에 PDF 링크를 넣기 위해서다.
-export function ExportPanel({ bookId, onExported }: { bookId: string; onExported?: (res: ExportResult) => void }) {
+export function ExportPanel({
+  bookId,
+  onExported,
+  variant = 'primary',
+}: {
+  bookId: string;
+  onExported?: (res: ExportResult) => void;
+  variant?: 'primary' | 'secondary';
+}) {
   const [res, setRes] = useState<ExportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +40,7 @@ export function ExportPanel({ bookId, onExported }: { bookId: string; onExported
     <Card>
       <Text style={type.label}>파일로 받기</Text>
       <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
-        표지·판권면·차례가 들어간 PDF와 EPUB을 만듭니다. 투고하거나 전자책 서점에 올릴 때 씁니다.
+        표지·차례가 들어간 PDF와 EPUB을 만듭니다.
       </Text>
       {res ? (
         <View>
@@ -47,7 +55,7 @@ export function ExportPanel({ bookId, onExported }: { bookId: string; onExported
               />
             ) : null,
           )}
-          <Text style={type.small}>링크는 1시간 동안 열립니다. 글을 고쳤다면 다시 만들어 주세요.</Text>
+          <Text style={type.small}>링크는 1시간 동안 열립니다.</Text>
         </View>
       ) : null}
       {busy ? (
@@ -56,7 +64,13 @@ export function ExportPanel({ bookId, onExported }: { bookId: string; onExported
         </Text>
       ) : null}
       <ErrorText message={error} />
-      <Button label={res ? '다시 만들기' : 'PDF · EPUB 만들기'} onPress={run} loading={busy} style={{ marginTop: space.sm }} />
+      <Button
+        variant={variant}
+        label={res ? '다시 만들기' : 'PDF · EPUB 만들기'}
+        onPress={run}
+        loading={busy}
+        style={{ marginTop: space.sm }}
+      />
     </Card>
   );
 }

@@ -1,6 +1,8 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
+import { BookStepBar } from '../../../components/BookStepBar';
 import ContinueSheet from '../../../components/ContinueSheet';
 import { Button, ErrorText, Loading, Screen } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
@@ -83,8 +85,6 @@ export default function Reader() {
   if (!ch) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
   const mine = !!session && book?.author_id === session.user.id;
-  // 합본(여러 소스를 묶은 책)인지: 표지 디자인을 권하는 시점이 다릅니다.
-  const compiled = !!book?.subtitle && book.subtitle.includes('합본');
   const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };
   // 문단·소제목·인용·장면 전환을 한 가지 규칙으로 나쉀다(합본·PDF·EPUB과 같은 규칙).
   const blocks = blocksOf(ch.content, book?.genre);
@@ -127,68 +127,32 @@ export default function Reader() {
 
   return (
     <Screen>
-      {book?.title ? <Text style={[type.small, { marginTop: space.lg }]}>{book.title}</Text> : null}
+      {mine ? <BookStepBar bookId={String(id)} active="write" /> : null}
+      {book?.title ? <Text style={[type.small, { marginTop: mine ? 0 : space.lg }]}>{book.title}</Text> : null}
 
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: book?.title ? space.xs : space.lg }}>
         <Text style={type.small}>
           {ch.title === '목차' ? '목차' : /^제\d+부\s*·/.test(ch.title) ? '' : `${shownNo}${unit}`}
         </Text>
         {mine && !editing ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setShowContinue(true)}
-              hitSlop={6}
-              style={({ pressed }) => ({
-                paddingHorizontal: space.md,
-                paddingVertical: 6,
-                borderRadius: radius.pill,
-                borderWidth: 1,
-                borderColor: colors.accent,
-                backgroundColor: colors.tint,
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.accent }}>✍️ 이어 쓰기</Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              onPress={startEdit}
-              hitSlop={6}
-              style={({ pressed }) => ({
-                paddingHorizontal: space.md,
-                paddingVertical: 6,
-                borderRadius: radius.pill,
-                borderWidth: 1,
-                borderColor: colors.line,
-                backgroundColor: colors.white,
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.ink }}>✏️ 직접 수정하기</Text>
-            </Pressable>
-          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="직접 수정"
+            onPress={startEdit}
+            hitSlop={10}
+            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', opacity: pressed ? 0.5 : 1 })}
+          >
+            <Ionicons name="create-outline" size={16} color={colors.muted} />
+            <Text style={{ marginLeft: 3, fontFamily: fonts.sansMedium, fontSize: 12, color: colors.muted }}>수정</Text>
+          </Pressable>
         ) : null}
         {mine && editing ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Pressable accessibilityRole="button" onPress={cancelEdit} hitSlop={8} style={{ paddingHorizontal: space.md, paddingVertical: 6 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+            <Pressable accessibilityRole="button" onPress={cancelEdit} hitSlop={10}>
               <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.muted }}>취소</Text>
             </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: saving }}
-              onPress={saveEdit}
-              hitSlop={8}
-              style={{
-                paddingHorizontal: space.lg,
-                paddingVertical: 6,
-                borderRadius: radius.pill,
-                backgroundColor: colors.ink,
-                opacity: saving ? 0.5 : 1,
-                marginLeft: space.xs,
-              }}
-            >
-              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.white }}>{saving ? '저장 중…' : '저장'}</Text>
+            <Pressable accessibilityRole="button" accessibilityState={{ disabled: saving }} onPress={saveEdit} hitSlop={10}>
+              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.accent }}>{saving ? '저장 중…' : '저장'}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -273,9 +237,9 @@ export default function Reader() {
       {!editing ? (
         <View style={{ marginTop: space.xl }}>
           {nextNo ? (
-            <Button label="다음 장" onPress={() => router.replace({ pathname: '/read/[id]/[no]', params: { id, no: String(nextNo) } })} />
+            <Button label="다음 장 →" onPress={() => router.replace({ pathname: '/read/[id]/[no]', params: { id, no: String(nextNo) } })} />
           ) : mine ? (
-            <Button label="내 책 다듬기" onPress={() => router.replace({ pathname: '/book/[id]', params: { id } })} />
+            <Button label={`✍️ 다음 ${unit} 쓰기`} onPress={() => setShowContinue(true)} />
           ) : (
             <>
               <Text style={[type.body, { textAlign: 'center', marginBottom: space.md }]}>끝까지 읽었습니다.</Text>
@@ -283,50 +247,23 @@ export default function Reader() {
             </>
           )}
 
-          {/* 내가 만든 작품이면: 이 한 편은 '소스'다. 고치거나, 책으로 묶는 쪽을 앞세운다.
-              표지는 매 편마다 만들 것이 아니라 한 권으로 묶은 뒤에 한 번만 잡으면 된다. */}
+          {/* 내 책이면: 고칠 때만 쓰는 동작은 아래 한 줄로 둔다(표지·내보내기는 위 단계 막대에서). */}
           {mine ? (
-            <View style={{ marginTop: space.xl }}>
-              <Text style={[type.heading, { marginBottom: space.sm }]}>이 작품으로 더 하기</Text>
-              <Button label="✍️ 이 작품 이어 쓰기" onPress={() => setShowContinue(true)} />
-              <Button
-                variant="secondary"
-                label="📚 책으로 묶으러 가기"
-                onPress={() => router.push('/compile')}
-                style={{ marginTop: space.sm }}
-              />
-              <Button
-                variant="secondary"
-                label="더 다듬기 · 질문으로 살 붙이기"
+            <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: space.lg, marginTop: space.lg }}>
+              <Pressable
+                accessibilityRole="button"
                 onPress={() => router.replace({ pathname: '/book/[id]/interview', params: { id } })}
-                style={{ marginTop: space.sm }}
-              />
-              <Button
-                variant="secondary"
-                label="PDF·EPUB 내보내기 · 투고"
-                onPress={() => router.replace({ pathname: '/book/[id]/publish', params: { id } })}
-                style={{ marginTop: space.sm }}
-              />
-              <View style={{ marginTop: space.lg }}>
-                {compiled ? (
-                  <Button
-                    variant="secondary"
-                    label="표지 디자인 · 이 책 한 권"
-                    onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
-                  />
-                ) : (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => router.replace({ pathname: '/book/[id]/cover', params: { id } })}
-                    hitSlop={8}
-                    style={{ paddingVertical: space.sm }}
-                  >
-                    <Text style={[type.small, { textDecorationLine: 'underline', textAlign: 'center' }]}>
-                      표지 디자인 · 묶은 뒤에 한 번만 해도 됩니다
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
+                hitSlop={6}
+              >
+                <Text style={[type.small]}>질문으로 다듬기</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.navigate({ pathname: '/book/[id]', params: { id } })}
+                hitSlop={6}
+              >
+                <Text style={[type.small]}>책 홈</Text>
+              </Pressable>
             </View>
           ) : null}
         </View>

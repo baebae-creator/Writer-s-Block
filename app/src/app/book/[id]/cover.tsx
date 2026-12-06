@@ -2,7 +2,8 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../../components/BookCover';
-import { Button, Chip, ErrorText, Field, Loading, Screen, Title } from '../../../components/ui';
+import { BookStepBar } from '../../../components/BookStepBar';
+import { Button, Chip, ErrorText, Field, Loading, Screen } from '../../../components/ui';
 import { GENRE_DATA, type CoverStyle } from '../../../lib/genreData';
 import { supabase } from '../../../lib/supabase';
 import { colors, radius, space, type } from '../../../lib/theme';
@@ -15,7 +16,7 @@ const STYLE_NAME: Record<CoverStyle, string> = {
   gradient: '그라데이션',
 };
 
-// 표지: 출판 MCP와 같은 5가지 스타일과 장르별 색 조합. 미리보기를 보며 고른다.
+// 엮기(②) — 표지. 출판 MCP와 같은 5가지 스타일과 장르별 색 조합을 미리 보며 고른다.
 export default function Cover() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [genre, setGenre] = useState<string | null>(null);
@@ -70,16 +71,17 @@ export default function Cover() {
 
   return (
     <Screen>
-      <Title sub="서재에 꽂힐 모습입니다">표지</Title>
-      <View style={{ alignItems: 'center', marginBottom: space.xl }}>
-        <BookCover title={title || '제목'} subtitle={subtitle} author={author} style={style} primary={pair[0]} secondary={pair[1]} width={220} />
+      <BookStepBar bookId={String(id)} active="weave" />
+
+      <View style={{ alignItems: 'center', marginBottom: space.lg }}>
+        <BookCover title={title || '제목'} subtitle={subtitle} author={author} style={style} primary={pair[0]} secondary={pair[1]} width={200} />
       </View>
 
       <Field label="제목" value={title} onChangeText={setTitle} maxLength={40} />
       <Field label="부제 (선택)" value={subtitle} onChangeText={setSubtitle} maxLength={40} />
 
       <Text style={[type.label, { marginBottom: space.sm }]}>스타일</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.md }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.sm }}>
         {(Object.keys(STYLE_NAME) as CoverStyle[]).map((k) => (
           <Chip key={k} label={STYLE_NAME[k]} selected={style === k} onPress={() => setStyle(k)} />
         ))}
@@ -117,7 +119,7 @@ export default function Cover() {
       </View>
 
       <ErrorText message={error} />
-      <Button label="표지 저장하고 완성하기" onPress={save} loading={busy} />
+      <Button label="표지 저장하고 내보내기 →" onPress={save} loading={busy} />
     </Screen>
   );
 }

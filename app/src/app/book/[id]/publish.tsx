@@ -4,8 +4,9 @@ import * as WebBrowser from 'expo-web-browser';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Linking, Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../../components/BookCover';
+import { BookStepBar } from '../../../components/BookStepBar';
 import { ExportPanel } from '../../../components/ExportPanel';
-import { Button, Card, ErrorText, Loading, Screen, Title } from '../../../components/ui';
+import { Button, Card, ErrorText, Loading, Screen } from '../../../components/ui';
 import type { ExportResult } from '../../../lib/exportFiles';
 import type { CoverStyle } from '../../../lib/genreData';
 import { genreName } from '../../../lib/genres';
@@ -19,7 +20,7 @@ import {
   submissionSubject,
   type SubmissionInput,
 } from '../../../lib/submissions';
-import { colors, fonts, radius, space, type } from '../../../lib/theme';
+import { colors, fonts, space, type } from '../../../lib/theme';
 
 type Book = {
   title: string;
@@ -37,14 +38,22 @@ type Book = {
 type Ch = { no: number; title: string; content: string; author_retention: number };
 
 const VISIBILITY = [
-  { key: 'public', name: '전체 공개', hint: '구독자가 모든 장을 읽을 수 있습니다.' },
-  { key: 'first_chapter', name: '1장 미리보기', hint: '1장만 공개하고 나머지는 나만 봅니다.' },
-  { key: 'private', name: '완성만 (비공개)', hint: '서재에 올리지 않고 내 책장에만 둡니다.' },
+  { key: 'public', name: '전체 공개' },
+  { key: 'first_chapter', name: '1장 미리보기' },
+  { key: 'private', name: '완성만 (비공개)' },
 ] as const;
 
 const PAPER_URL = 'https://www.upaper.kr';
 
-// 완성·공개: 점검표 → 파일(PDF·EPUB) → 유페이퍼 → 출판사 투고 → 공개 범위.
+function LinkButton({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} hitSlop={6}>
+      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.muted }}>{label}</Text>
+    </Pressable>
+  );
+}
+
+// 내보내기(③): 점검 → PDF·EPUB → (유페이퍼·출판사 투고) → 공개 범위.
 // 투고는 앱이 대신 보내지 않는다. 메일 앱을 열어 주고, 주소·제목·본문은 앱이 채워 준다.
 export default function Publish() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -56,6 +65,7 @@ export default function Publish() {
   const [exported, setExported] = useState<ExportResult | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [email, setEmail] = useState('');
+  const [more, setMore] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -105,7 +115,7 @@ export default function Publish() {
     try {
       await Linking.openURL(url);
     } catch {
-      Alert.alert('메일 앱을 열지 못했어요', '아래 본문을 복사해서 메일 앱에 붙여 넣어 주세요.');
+      Alert.alert('메일 앱을 열지 못했어요', '투고 메일 내용을 복사해서 붙여 넣어 주세요.');
     }
   };
 
@@ -115,9 +125,9 @@ export default function Publish() {
   const share = total ? written.reduce((n, c) => n + len(c.content) * Number(c.author_retention), 0) / total : 1;
   const checks = [
     { ok: written.length > 0, text: `쓴 장 ${written.length}/${chapters.length}` },
-    { ok: empty.length === 0, text: empty.length ? `비어 있는 장: ${empty.map((c) => c.no).join(', ')}장` : '빈 장 없음' },
-    { ok: total >= 3000, text: `분량 ${total.toLocaleString()}자 (짧은 책 권장 3,000자 이상)` },
-    { ok: share >= 0.6, text: `저자가 쓴 문장 ${Math.round(share * 100)}% (서재에 표시됩니다)` },
+    { ok: empty.length === 0, text: empty.length ? `빈 장 ${empty.map((c) => c.no).join('·')}` : '빈 장 없음' },
+    { ok: total >= 3000, text: `${total.toLocaleString()}자` },
+    { ok: share >= 0.6, text: `저자 문장 ${Math.round(share * 100)}%` },
   ];
   const published = book.status === 'published';
 
@@ -143,8 +153,10 @@ export default function Publish() {
 
   return (
     <Screen>
-      <Title sub={published ? '서재에 공개된 책입니다' : '마지막 점검'}>완성 · 공개</Title>
-      <View style={{ alignItems: 'center', marginBottom: space.lg }}>
+      <BookStepBar bookId={String(id)} active="export" />
+
+      {/* 표지 한 장 + 점검 한 줄 */}
+      <View style={{ flexDirection: 'row', marginBottom: space.lg }}>
         <BookCover
           title={book.title}
           subtitle={book.subtitle ?? undefined}
@@ -152,195 +164,201 @@ export default function Publish() {
           style={book.cover_style}
           primary={book.cover_primary}
           secondary={book.cover_secondary}
-          width={160}
+          width={96}
         />
-      </View>
-
-      <Card>
-        {checks.map((c) => (
-          <Text key={c.text} style={[type.body, { color: c.ok ? colors.ink : colors.danger, marginBottom: space.xs }]}>
-            {c.ok ? '✓' : '!'} {c.text}
+        <View style={{ flex: 1, marginLeft: space.lg, justifyContent: 'center' }}>
+          <Text style={[type.heading]} numberOfLines={2}>
+            {book.title}
           </Text>
-        ))}
-        {empty.length ? (
-          <Text style={[type.small, { marginTop: space.xs }]}>비어 있는 장은 파일·합본에서 빠집니다(번호는 1부터 다시 매깁니다).</Text>
-        ) : null}
-      </Card>
+          <View style={{ marginTop: space.sm }}>
+            {checks.map((c) => (
+              <Text
+                key={c.text}
+                style={{ fontFamily: fonts.sans, fontSize: 12, lineHeight: 19, color: c.ok ? colors.muted : colors.danger }}
+              >
+                {c.ok ? '✓' : '!'} {c.text}
+              </Text>
+            ))}
+          </View>
+        </View>
+      </View>
 
       {written.length && submission ? (
         <>
-          <ExportPanel bookId={id} onExported={setExported} />
+          <ExportPanel bookId={id} variant={exported ? 'secondary' : 'primary'} onExported={setExported} />
 
-          {/* 유페이퍼 바로 올리기 */}
-          <Card>
-            <Text style={type.label}>유페이퍼에 올리기</Text>
-            <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
-              전자책은 앱이 대신 등록하지 않습니다. 파일과 책 정보를 준비해 두고, 유페이퍼에서 올리면 됩니다.
-            </Text>
-            {[
-              '1. 위에서 EPUB·표지를 내려받아요',
-              '2. 아래에서 책 정보를 복사해요',
-              '3. 유페이퍼를 열어 올려요',
-            ].map((line) => (
-              <Text key={line} style={[type.small, { marginBottom: 2 }]}>{line}</Text>
-            ))}
-            <Button
-              variant="secondary"
-              label="책 정보 복사 (제목·소개·분량)"
-              onPress={() => copyText(paperMetadata(submission), '책 정보를 복사했어요')}
-              style={{ marginTop: space.md }}
-            />
-            <Button
-              variant="secondary"
-              label="유페이퍼 열기 (upaper.kr)"
-              onPress={() => WebBrowser.openBrowserAsync(PAPER_URL)}
-              style={{ marginTop: space.sm }}
-            />
-            {exported?.files.epub ? (
-              <Button
-                variant="secondary"
-                label="EPUB 내려받기"
-                onPress={() => WebBrowser.openBrowserAsync(exported.files.epub!.url)}
-                style={{ marginTop: space.sm }}
-              />
-            ) : (
-              <Text style={[type.small, { marginTop: space.sm }]}>EPUB을 먼저 만들어야 올릴 수 있어요.</Text>
-            )}
-          </Card>
+          {/* 유페이퍼 · 출판사 투고 — 기본은 접어 두고 필요할 때만 펼친다 */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: more }}
+            onPress={() => setMore((v) => !v)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              paddingVertical: space.md,
+              borderTopWidth: 1,
+              borderBottomWidth: more ? 0 : 1,
+              borderColor: colors.line,
+              marginTop: space.xs,
+              marginBottom: more ? space.md : space.lg,
+            }}
+          >
+            <Text style={type.label}>유페이퍼 · 출판사 투고</Text>
+            <Text style={[type.small]}>{more ? '접기 ▴' : '펼치기 ▾'}</Text>
+          </Pressable>
 
-          {/* 출판사 투고 메일 */}
-          <Card>
-            <Text style={type.label}>출판사에 투고 메일 보내기</Text>
-            <Text style={[type.small, { marginTop: space.xs }]}>
-              보낼 곳을 고르면 메일 앱에 주소·제목·본문이 채워집니다. 원고 PDF는 메일에 직접 첨부해 주세요.
-            </Text>
-            <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
-              주소는 2026-12-03 각사 공식 페이지에서 확인한 값입니다.
-            </Text>
+          {more ? (
+            <>
+              {/* 유페이퍼 */}
+              <Card>
+                <Text style={type.label}>유페이퍼에 올리기</Text>
+                <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+                  EPUB을 내려받아 올리고, 책 정보를 복사해 붙여 넣으면 됩니다.
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.lg }}>
+                  <LinkButton label="책 정보 복사" onPress={() => copyText(paperMetadata(submission), '책 정보를 복사했어요')} />
+                  <LinkButton label="유페이퍼 열기" onPress={() => WebBrowser.openBrowserAsync(PAPER_URL)} />
+                  {exported?.files.epub ? (
+                    <LinkButton label="EPUB 내려받기" onPress={() => WebBrowser.openBrowserAsync(exported.files.epub!.url)} />
+                  ) : null}
+                </View>
+              </Card>
 
-            {PUBLISHERS.filter((p) => p.email).map((p) => {
-              const on = picked.includes(p.name);
-              return (
-                <Pressable
-                  key={p.name}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: on }}
-                  onPress={() => setPicked((prev) => (on ? prev.filter((n) => n !== p.name) : [...prev, p.name]))}
-                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: space.sm }}
-                >
-                  <View
-                    style={{
-                      width: 22,
-                      height: 22,
-                      borderRadius: 6,
-                      borderWidth: 1,
-                      borderColor: on ? colors.accent : colors.line,
-                      backgroundColor: on ? colors.accent : colors.white,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      marginRight: space.md,
-                    }}
-                  >
-                    <Text style={{ fontFamily: fonts.sansBold, fontSize: 12, color: colors.white }}>{on ? '✓' : ''}</Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[type.label, { fontFamily: fonts.sansBold }]}>{p.name}</Text>
-                    <Text style={[type.small, { marginTop: 1 }]} numberOfLines={1}>
-                      {p.email}
-                      {p.note ? ` · ${p.note}` : ''}
-                    </Text>
-                  </View>
+              {/* 출판사 투고 메일 */}
+              <Card>
+                <Text style={type.label}>출판사에 투고 메일</Text>
+                <Text style={[type.small, { marginTop: space.xs, marginBottom: space.sm }]}>
+                  고르면 메일 앱에 주소·제목·본문이 채워집니다. 원고 PDF는 직접 첨부해 주세요.
+                </Text>
+
+                {PUBLISHERS.filter((p) => p.email).map((p) => {
+                  const on = picked.includes(p.name);
+                  return (
+                    <View key={p.name} style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6 }}>
+                      <Pressable
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: on }}
+                        onPress={() => setPicked((prev) => (on ? prev.filter((n) => n !== p.name) : [...prev, p.name]))}
+                        hitSlop={6}
+                        style={{ flexDirection: 'row', alignItems: 'center', flex: 1 }}
+                      >
+                        <View
+                          style={{
+                            width: 20,
+                            height: 20,
+                            borderRadius: 5,
+                            borderWidth: 1,
+                            borderColor: on ? colors.accent : colors.line,
+                            backgroundColor: on ? colors.accent : colors.white,
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            marginRight: space.sm,
+                          }}
+                        >
+                          <Text style={{ fontFamily: fonts.sansBold, fontSize: 11, color: colors.white }}>{on ? '✓' : ''}</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={[type.label, { fontFamily: fonts.sansBold }]} numberOfLines={1}>
+                            {p.name}
+                          </Text>
+                          <Text style={[type.small, { fontSize: 12 }]} numberOfLines={1}>
+                            {p.email}
+                          </Text>
+                        </View>
+                      </Pressable>
+                      <LinkButton
+                        label="메일"
+                        onPress={() => openMail(mailtoUrl(p.email!, submissionSubject(p, submission), submissionBody(submission)))}
+                      />
+                    </View>
+                  );
+                })}
+
+                <Button
+                  variant="secondary"
+                  label={selectedEmails.length ? `선택한 ${selectedEmails.length}곳에 메일 쓰기` : '보낼 곳을 골라 주세요'}
+                  onPress={() => {
+                    if (!selectedEmails.length) return;
+                    const first = PUBLISHERS.find((p) => p.email && picked.includes(p.name))!;
+                    openMail(multiMailtoUrl(selectedEmails, submissionSubject(first, submission), submissionBody(submission)));
+                  }}
+                  disabled={!selectedEmails.length}
+                  style={{ marginTop: space.md }}
+                />
+                <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: space.md }}>
+                  <LinkButton
+                    label="투고 메일 내용 복사"
+                    onPress={() =>
+                      copyText(
+                        `제목: ${submissionSubject(PUBLISHERS[1], submission)}\n\n${submissionBody(submission)}`,
+                        '투고 메일을 복사했어요',
+                      )
+                    }
+                  />
+                </View>
+              </Card>
+
+              {/* 홈페이지 폼 접수 */}
+              <Card>
+                <Text style={type.label}>홈페이지 폼으로만 받는 곳</Text>
+                {PUBLISHERS.filter((p) => p.form).map((p) => (
                   <Pressable
+                    key={p.name}
                     accessibilityRole="button"
-                    onPress={() => openMail(mailtoUrl(p.email!, submissionSubject(p, submission), submissionBody(submission)))}
-                    hitSlop={8}
-                    style={{
-                      paddingHorizontal: space.md,
-                      paddingVertical: 6,
-                      borderRadius: radius.pill,
-                      borderWidth: 1,
-                      borderColor: colors.line,
-                      backgroundColor: colors.paper,
-                    }}
+                    onPress={() => WebBrowser.openBrowserAsync(p.form!)}
+                    style={{ paddingVertical: space.sm }}
                   >
-                    <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.ink }}>메일</Text>
+                    <Text style={[type.label, { fontFamily: fonts.sansBold }]}>{p.name} ›</Text>
                   </Pressable>
-                </Pressable>
-              );
-            })}
-
-            <Button
-              label={selectedEmails.length ? `선택한 ${selectedEmails.length}곳에 메일 쓰기` : '보낼 출판사를 골라 주세요'}
-              onPress={() => {
-                if (!selectedEmails.length) return;
-                const first = PUBLISHERS.find((p) => p.email && picked.includes(p.name))!;
-                openMail(multiMailtoUrl(selectedEmails, submissionSubject(first, submission), submissionBody(submission)));
-              }}
-              disabled={!selectedEmails.length}
-              style={{ marginTop: space.md }}
-            />
-            <Button
-              variant="secondary"
-              label="투고 메일 내용 복사"
-              onPress={() =>
-                copyText(
-                  `제목: ${submissionSubject(PUBLISHERS[1], submission)}\n\n${submissionBody(submission)}`,
-                  '투고 메일을 복사했어요',
-                )
-              }
-              style={{ marginTop: space.sm }}
-            />
-            <Text style={[type.small, { marginTop: space.sm }]}>
-              메일 앱이 길면 본문이 잘릴 수 있어요. 그때는 ‘투고 메일 내용 복사’로 붙여 넣으세요.
-              {exported?.files.pdf ? ' 본문에 들어간 PDF 링크는 1시간 동안 열립니다.' : ''}
-            </Text>
-          </Card>
-
-          {/* 홈페이지 폼 접수 */}
-          <Card>
-            <Text style={type.label}>홈페이지에서만 받는 곳</Text>
-            <Text style={[type.small, { marginTop: space.xs, marginBottom: space.sm }]}>
-              아래 네 곳은 메일 대신 홈페이지 폼으로 접수합니다(보안문자가 나올 수 있어요).
-            </Text>
-            {PUBLISHERS.filter((p) => p.form).map((p) => (
-              <Pressable
-                key={p.name}
-                accessibilityRole="button"
-                onPress={() => WebBrowser.openBrowserAsync(p.form!)}
-                style={{ paddingVertical: space.sm }}
-              >
-                <Text style={[type.label, { fontFamily: fonts.sansBold }]}>{p.name} ›</Text>
-                <Text style={[type.small, { marginTop: 1 }]}>{p.note}</Text>
-              </Pressable>
-            ))}
-          </Card>
+                ))}
+              </Card>
+            </>
+          ) : null}
         </>
       ) : null}
 
       {published ? (
-        <Button variant="secondary" label="서재에서 내리기" onPress={unpublish} loading={busy} />
+        <>
+          <Text style={[type.body, { marginBottom: space.md }]}>서재에 공개된 책입니다.</Text>
+          <Button variant="secondary" label="서재에서 내리기" onPress={unpublish} loading={busy} />
+        </>
       ) : (
         <>
-          <Text style={[type.label, { marginBottom: space.sm }]}>공개 범위</Text>
-          {VISIBILITY.map((v) => (
-            <Pressable key={v.key} onPress={() => setVisibility(v.key)} accessibilityRole="radio"
-              accessibilityState={{ checked: visibility === v.key }}>
-              <Card style={visibility === v.key ? { borderColor: colors.accent, borderWidth: 2 } : undefined}>
-                <Text style={type.label}>{v.name}</Text>
-                <Text style={type.small}>{v.hint}</Text>
-              </Card>
-            </Pressable>
-          ))}
+          <Text style={[type.label, { fontFamily: fonts.sansBold, marginTop: space.md, marginBottom: space.xs }]}>공개 범위</Text>
+          {VISIBILITY.map((v) => {
+            const on = visibility === v.key;
+            return (
+              <Pressable
+                key={v.key}
+                onPress={() => setVisibility(v.key)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: on }}
+                style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 9 }}
+              >
+                <View
+                  style={{
+                    width: 18,
+                    height: 18,
+                    borderRadius: 9,
+                    borderWidth: on ? 5 : 1,
+                    borderColor: on ? colors.accent : colors.line,
+                    marginRight: space.md,
+                  }}
+                />
+                <Text style={[type.label, { color: on ? colors.ink : colors.muted }]}>{v.name}</Text>
+              </Pressable>
+            );
+          })}
           <ErrorText message={error} />
           <Button
+            variant={exported ? 'primary' : 'secondary'}
             label={visibility === 'private' ? '완성으로 표시' : '서재에 공개하기'}
             onPress={publish}
             loading={busy}
             disabled={!written.length}
+            style={{ marginTop: space.sm }}
           />
-          <Text style={[type.small, { marginTop: space.md }]}>
-            공개 후에도 내용을 고칠 수 있고, 언제든 서재에서 내릴 수 있습니다.
-          </Text>
         </>
       )}
     </Screen>

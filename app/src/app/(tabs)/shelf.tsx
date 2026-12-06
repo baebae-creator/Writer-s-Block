@@ -1,24 +1,30 @@
-import { router, useFocusEffect } from 'expo-router';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { router, useFocusEffect, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { Button, Card, ErrorText, Loading, Screen, Title } from '../../components/ui';
 import { useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import { genreName } from '../../lib/genres';
+import { unitOf } from '../../lib/lengths';
 import { linkSocialIdentity } from '../../lib/socialAuth';
 import { supabase } from '../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../lib/theme';
 
 type MyBook = { id: string; title: string; genre: string; status: string; one_liner: string; updated_at: string };
+type Progress = { total: number; written: number };
 
 const STATUS: Record<string, string> = { writing: '쓰는 중', done: '완성', published: '서재에 공개' };
 
+// 책장 — 카드는 제목·진행·상태만. 누르면 그 책의 '지금 단계'로 바로 들어간다.
 export default function Shelf() {
   const { session, anonymous } = useAuth();
   const [books, setBooks] = useState<MyBook[] | null>(null);
+  const [progress, setProgress] = useState<Record<string, Progress>>({});
   const [error, setError] = useState<string | null>(null);
   const [linking, setLinking] = useState(false);
-  // 카드 안에서 바로 제목 짓기
+  // 카드 안에서 바로 제목 짓기 · 삭제
+  const [menuId, setMenuId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
@@ -35,23 +41,44 @@ export default function Shelf() {
   useFocusEffect(
     useCallback(() => {
       if (!session) return;
-      supabase
-        .from('books')
-        .select('id,title,genre,status,one_liner,updated_at')
-        .eq('author_id', session.user.id)
-        .order('updated_at', { ascending: false })
-        .then(({ data, error: e }) => {
-          if (e) setError(e.message);
-          else setBooks((data ?? []) as MyBook[]);
-        });
+      (async () => {
+        const { data, error: e } = await supabase
+          .from('books')
+          .select('id,title,genre,status,one_liner,updated_at')
+          .eq('author_id', session.user.id)
+          .order('updated_at', { ascending: false });
+        if (e) return setError(e.message);
+        const list = (data ?? []) as MyBook[];
+        setBooks(list);
+        if (!list.length) return;
+        // 장 수와 쓴 장 수 — 카드에서 어느 단계로 들어갈지 정한다.
+        const { data: chs } = await supabase
+          .from('chapters')
+          .select('book_id,content')
+          .in('book_id', list.map((b) => b.id));
+        const map: Record<string, Progress> = {};
+        for (const c of (chs ?? []) as { book_id: string; content: string | null }[]) {
+          const p = map[c.book_id] ?? { total: 0, written: 0 };
+          p.total += 1;
+          if ((c.content ?? '').trim()) p.written += 1;
+          map[c.book_id] = p;
+        }
+        setProgress(map);
+      })();
     }, [session]),
   );
+
+  // 지금 해야 할 단계: 덜 썼으면 쓰기, 다 썼으면 엮기, 공개했으면 내보내기.
+  const stepOf = (b: MyBook) => {
+    if (b.status === 'published' || b.status === 'done') return '/book/[id]/publish';
+    const p = progress[b.id];
+    if (!p || p.written < p.total) return '/book/[id]/toc';
+    return '/book/[id]/cover';
+  };
 
   return (
     <Screen>
       <Title sub="내가 만들고 있는 책">내 책장</Title>
-      {/* 소스를 모아 한 권으로 묶는 곳 — 언제나 맨 위에서 바로 들어간다. */}
-      <Button label="📚 소스 묶어 책 만들기" onPress={() => router.push('/compile')} style={{ marginBottom: space.lg }} />
       <ErrorText message={error} />
       {anonymous ? (
         <Card style={{ borderColor: colors.accent }}>
@@ -87,8 +114,19 @@ export default function Shelf() {
       ) : null}
       {books?.map((b) => {
         const editing = editingId === b.id;
+        const p = progress[b.id];
+        const unit = unitOf(b.genre);
+        const progressText = p
+          ? p.written >= p.total
+            ? `${p.total}${unit} 다 씀`
+            : `${p.total}${unit} 중 ${p.written}${unit} 씀`
+          : null;
+        const status = STATUS[b.status] ?? b.status;
+        const meta = [genreName(b.genre), progressText, status === '쓰는 중' ? null : status].filter(Boolean).join(' · ');
+
         const openTitle = () => {
           setEditingId(b.id);
+          setMenuId(null);
           setTitleDraft(b.title);
           setTitleError(null);
         };
@@ -114,6 +152,7 @@ export default function Shelf() {
           setEditingId(null);
         };
         const remove = () => {
+          setMenuId(null);
           Alert.alert('작품 삭제', '이 작품을 삭제할까요? 되돌릴 수 없습니다.', [
             { text: '취소', style: 'cancel' },
             {
@@ -132,55 +171,11 @@ export default function Shelf() {
             },
           ]);
         };
-        return (
-          <Card key={b.id}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-              <Text style={type.small}>
-                {genreName(b.genre)} · {STATUS[b.status] ?? b.status}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                {!editing ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="제목 짓기"
-                    onPress={openTitle}
-                    hitSlop={8}
-                    style={({ pressed }) => ({
-                      paddingHorizontal: space.sm,
-                      paddingVertical: 3,
-                      borderRadius: radius.pill,
-                      borderWidth: 1,
-                      borderColor: colors.line,
-                      backgroundColor: colors.white,
-                      opacity: pressed ? 0.6 : 1,
-                    })}
-                  >
-                    <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.ink }}>✏️ 제목</Text>
-                  </Pressable>
-                ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="작품 삭제"
-                  onPress={remove}
-                  hitSlop={8}
-                  style={({ pressed }) => ({
-                    paddingHorizontal: space.sm,
-                    paddingVertical: 3,
-                    marginLeft: space.xs,
-                    borderRadius: radius.pill,
-                    borderWidth: 1,
-                    borderColor: colors.line,
-                    backgroundColor: colors.white,
-                    opacity: pressed ? 0.6 : 1,
-                  })}
-                >
-                  <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.danger }}>🗑️ 삭제</Text>
-                </Pressable>
-              </View>
-            </View>
 
+        return (
+          <Card key={b.id} style={{ paddingVertical: space.md }}>
             {editing ? (
-              <View style={{ marginTop: space.xs }}>
+              <View>
                 <TextInput
                   value={titleDraft}
                   onChangeText={(v) => {
@@ -192,8 +187,8 @@ export default function Shelf() {
                   maxLength={80}
                   autoFocus
                   style={{
-                    minHeight: 46,
-                    paddingVertical: 10,
+                    minHeight: 44,
+                    paddingVertical: 9,
                     paddingHorizontal: space.sm,
                     borderWidth: 1,
                     borderColor: colors.line,
@@ -207,24 +202,11 @@ export default function Shelf() {
                   }}
                 />
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', marginTop: space.sm }}>
-                  <Pressable accessibilityRole="button" onPress={cancel} hitSlop={8} style={{ paddingHorizontal: space.md, paddingVertical: 6 }}>
+                  <Pressable accessibilityRole="button" onPress={cancel} hitSlop={10} style={{ paddingHorizontal: space.md, paddingVertical: 6 }}>
                     <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.muted }}>취소</Text>
                   </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: savingTitle }}
-                    onPress={save}
-                    hitSlop={8}
-                    style={{
-                      paddingHorizontal: space.lg,
-                      paddingVertical: 6,
-                      borderRadius: radius.pill,
-                      backgroundColor: colors.ink,
-                      opacity: savingTitle ? 0.5 : 1,
-                      marginLeft: space.xs,
-                    }}
-                  >
-                    <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.white }}>
+                  <Pressable accessibilityRole="button" accessibilityState={{ disabled: savingTitle }} onPress={save} hitSlop={10}>
+                    <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.accent }}>
                       {savingTitle ? '저장 중…' : '저장'}
                     </Text>
                   </Pressable>
@@ -234,16 +216,42 @@ export default function Shelf() {
             ) : (
               <Pressable
                 accessibilityRole="link"
-                onPress={() => router.push({ pathname: '/book/[id]', params: { id: b.id } })}
+                onPress={() => router.navigate({ pathname: stepOf(b), params: { id: b.id } } as Href)}
+                onLongPress={() => setMenuId(menuId === b.id ? null : b.id)}
+                style={{ flexDirection: 'row', alignItems: 'center' }}
               >
-                <Text style={[type.heading, { marginTop: space.xs }]} numberOfLines={2} ellipsizeMode="tail">
-                  {b.title}
-                </Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={type.heading} numberOfLines={2} ellipsizeMode="tail">
+                    {b.title}
+                  </Text>
+                  <Text style={[type.small, { marginTop: 2 }]}>{meta}</Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="더 보기"
+                  onPress={() => setMenuId(menuId === b.id ? null : b.id)}
+                  hitSlop={10}
+                  style={{ paddingLeft: space.md, paddingVertical: space.xs }}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={18} color={colors.muted} />
+                </Pressable>
               </Pressable>
             )}
+
+            {menuId === b.id && !editing ? (
+              <View style={{ flexDirection: 'row', gap: space.lg, marginTop: space.sm, paddingLeft: 2 }}>
+                <Pressable accessibilityRole="button" onPress={openTitle} hitSlop={6}>
+                  <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.ink }}>제목 바꾸기</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" onPress={remove} hitSlop={6}>
+                  <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.danger }}>삭제</Text>
+                </Pressable>
+              </View>
+            ) : null}
           </Card>
         );
       })}
+      <Button label="📚 소스 묶어 한 권으로" onPress={() => router.push('/compile')} style={{ marginTop: space.md }} />
       {access ? (
         <Card style={{ marginTop: space.xl }}>
           <Text style={type.label}>{access.subscribed ? '서재 구독 중' : '무료 체험'}</Text>
@@ -260,21 +268,14 @@ export default function Shelf() {
           />
         </Card>
       ) : null}
-      {isAdmin ? (
-        <Button label="운영 화면" onPress={() => router.push('/admin')} style={{ marginTop: space.md }} />
-      ) : null}
+      {isAdmin ? <Button label="운영 화면" onPress={() => router.push('/admin')} style={{ marginTop: space.md }} /> : null}
       <Button
         variant="secondary"
         label="의견 보내기 · 오류 신고"
         onPress={() => router.push('/feedback')}
         style={{ marginTop: space.md }}
       />
-      <Button
-        variant="secondary"
-        label="로그아웃"
-        style={{ marginTop: space.xl }}
-        onPress={() => supabase.auth.signOut()}
-      />
+      <Button variant="secondary" label="로그아웃" style={{ marginTop: space.xl }} onPress={() => supabase.auth.signOut()} />
       <Text
         onPress={() => router.push('/delete-account')}
         style={[type.small, { marginTop: space.lg, textAlign: 'center', textDecorationLine: 'underline' }]}

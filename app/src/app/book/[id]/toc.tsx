@@ -1,6 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
+import { BookStepBar } from '../../../components/BookStepBar';
 import { Button, Card, ErrorText, Loading, Screen } from '../../../components/ui';
 import { planToc, writeChapter } from '../../../lib/ai';
 import { genreName } from '../../../lib/genres';
@@ -8,7 +9,7 @@ import { unitOf } from '../../../lib/lengths';
 import { supabase } from '../../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../../lib/theme';
 
-// 목차 설계 — 긴 글은 본문보다 목차가 먼저다.
+// 목차 설계(① 쓰기) — 긴 글은 본문보다 목차가 먼저다.
 // AI가 장 제목·줄거리만 짜고, 저자가 고치고 순서를 바꾼 뒤, 1장씩 쓴다.
 // 여기서 쓰는 장은 앞 장의 문체를 그대로 이어받는다(서버가 문체 지문을 뽑는다).
 
@@ -26,6 +27,15 @@ type Row = { key: string; id?: string; no: number; title: string; summary: strin
 
 const chars = (t: string) => t.replace(/\s/g, '').length;
 
+// 아래쪽 보조 동작은 테두리 없는 글자 단추로 둔다(화면마다 주 단추는 하나).
+function LinkButton({ label, onPress, disabled }: { label: string; onPress: () => void; disabled?: boolean }) {
+  return (
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled: !!disabled }} onPress={onPress} disabled={disabled} hitSlop={6}>
+      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: disabled ? colors.line : colors.muted }}>{label}</Text>
+    </Pressable>
+  );
+}
+
 export default function TocDesign() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const bookId = String(id);
@@ -37,6 +47,7 @@ export default function TocDesign() {
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [replanning, setReplanning] = useState(false);
+  const [askReplan, setAskReplan] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [writingKey, setWritingKey] = useState<string | null>(null);
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
@@ -81,6 +92,7 @@ export default function TocDesign() {
 
   const unit = book ? unitOf(book.genre) : '장';
   const written = rows.filter((r) => r.content.trim()).length;
+  const allWritten = rows.length > 0 && written === rows.length;
 
   // 목차(제목·순서·줄거리)를 저장한다. 본문은 건드리지 않는다.
   // 저장한 목록을 돌려준다(저장 직후 쓰기는 이 목록의 번호를 써야 어긋나지 않는다).
@@ -187,7 +199,7 @@ export default function TocDesign() {
       if ((res as unknown as { error?: string }).error) throw new Error((res as unknown as { error: string }).error);
       setFeedback('');
       await load();
-      setNotice(res.notice ?? `목차 ${res.chapters.length}${unit}를 새로 짰어요. 마음에 안 드는 제목은 직접 고치세요.`);
+      setNotice(res.notice ?? `목차 ${res.chapters.length}${unit}를 새로 짰어요.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : '목차를 다시 짜지 못했어요.');
     } finally {
@@ -219,10 +231,7 @@ export default function TocDesign() {
 
   const writeNext = async () => {
     const next = rows.find((r) => !r.content.trim());
-    if (!next) {
-      Alert.alert('다 썼어요', '모든 장에 본문이 있습니다. 완성·공개로 넘어가 파일을 만들어 보세요.');
-      return;
-    }
+    if (!next) return;
     if (saving) return;
     const saved = await persist();
     if (!saved) return;
@@ -248,20 +257,31 @@ export default function TocDesign() {
     setBatch(null);
   };
 
+  const goWeave = async () => {
+    if (saving) return;
+    const saved = await persist();
+    if (saved) router.navigate({ pathname: '/book/[id]/cover', params: { id: bookId } });
+  };
+
+  const saveToc = () => persist().then((saved) => saved && setNotice('목차를 저장했어요.'));
+
   if (!book) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
   const busy = !!batch || !!writingKey;
 
   return (
     <Screen>
-      <Text style={[type.brand, { marginBottom: space.sm }]}>GLOW · 목차</Text>
-      <Text style={type.title}>{rows.length ? `목차 ${rows.length}${unit}` : '목차를 짜 보세요'}</Text>
-      <Text style={[type.small, { marginTop: space.sm, marginBottom: space.lg }]}>
-        {genreName(book.genre)} · {written}/{rows.length || 0}{unit} 씀. 제목과 줄거리를 고치고, 순서를 바꾸고, 1장씩 쓰면 됩니다.
-      </Text>
+      <BookStepBar bookId={bookId} active="write" />
+
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: space.md }}>
+        <Text style={type.title}>{rows.length ? `목차 ${rows.length}${unit}` : '목차 짜기'}</Text>
+        <Text style={[type.small, { marginLeft: space.md }]}>
+          {genreName(book.genre)} · {written}/{rows.length || 0}
+          {unit}
+        </Text>
+      </View>
 
       <Card>
-        <Text style={[type.small, { marginBottom: space.xs }]}>책 제목</Text>
         <TextInput
           value={title}
           onChangeText={setTitle}
@@ -270,29 +290,27 @@ export default function TocDesign() {
           maxLength={80}
           style={{ fontFamily: fonts.serif, fontSize: 19, lineHeight: 27, color: colors.ink, paddingVertical: 6 }}
         />
-        <Text style={[type.small, { marginTop: space.sm, marginBottom: space.xs }]}>부제</Text>
         <TextInput
           value={subtitle}
           onChangeText={setSubtitle}
           placeholder="부제 (없어도 됩니다)"
           placeholderTextColor={colors.muted}
           maxLength={120}
-          style={{ fontFamily: fonts.sans, fontSize: 14, lineHeight: 20, color: colors.ink, paddingVertical: 6 }}
+          style={{ fontFamily: fonts.sans, fontSize: 14, lineHeight: 20, color: colors.muted, paddingVertical: 4 }}
         />
       </Card>
 
-      {rows.length ? (
-        <Text style={[type.label, { fontFamily: fonts.sansBold, marginTop: space.sm, marginBottom: space.sm }]}>
-          장 목록
-        </Text>
-      ) : (
+      {!rows.length ? (
         <Card>
-          <Text style={type.body}>아직 목차가 없습니다.</Text>
-          <Text style={[type.small, { marginTop: space.xs }]}>
-            아래 ‘AI에게 목차 맡기기’를 누르면 장 제목과 줄거리를 먼저 짭니다. 직접 ‘＋ 장 추가’로 적어도 됩니다.
-          </Text>
+          <Text style={[type.small, { marginBottom: space.md }]}>목차가 없습니다. AI에게 맡기거나 직접 적어 보세요.</Text>
+          <Button
+            label={replanning ? '짜는 중…' : '🧭 AI에게 목차 맡기기'}
+            onPress={replan}
+            loading={replanning}
+            disabled={saving}
+          />
         </Card>
-      )}
+      ) : null}
 
       {rows.map((row, i) => {
         const writing = writingKey === row.key;
@@ -305,13 +323,15 @@ export default function TocDesign() {
               borderColor: writing ? colors.accent : colors.line,
               borderRadius: radius.lg,
               backgroundColor: colors.white,
-              padding: space.md,
+              paddingHorizontal: space.md,
+              paddingTop: space.sm,
+              paddingBottom: space.xs,
               marginBottom: space.sm,
             }}
           >
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <Text style={[type.small, { width: 34, color: has ? colors.accent : colors.muted, fontFamily: fonts.sansBold }]}>
-                {i + 1}{unit}
+              <Text style={[type.small, { width: 32, color: has ? colors.accent : colors.muted, fontFamily: fonts.sansBold }]}>
+                {i + 1}
               </Text>
               <TextInput
                 value={row.title}
@@ -334,40 +354,40 @@ export default function TocDesign() {
                 fontSize: 13,
                 lineHeight: 19,
                 color: colors.muted,
-                minHeight: 44,
-                paddingVertical: 6,
-                marginTop: 2,
+                minHeight: 40,
+                paddingVertical: 4,
+                paddingLeft: 32,
               }}
             />
 
-            {has ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => router.push({ pathname: '/read/[id]/[no]', params: { id: bookId, no: String(row.no) } })}
-                style={{ marginTop: space.xs }}
-              >
-                <Text style={[type.small, { color: colors.accent }]} numberOfLines={2}>
-                  ✓ {chars(row.content).toLocaleString()}자 씀 · 눌러서 읽기/고치기
-                </Text>
-              </Pressable>
-            ) : null}
-
-            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.sm }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                <Pressable accessibilityRole="button" accessibilityLabel="위로" onPress={() => move(i, -1)} hitSlop={8} style={{ paddingHorizontal: space.sm, paddingVertical: 4 }}>
-                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === 0 ? colors.line : colors.ink }}>↑</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 20 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="위로" onPress={() => move(i, -1)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
+                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === 0 ? colors.line : colors.muted }}>↑</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="아래로" onPress={() => move(i, 1)} hitSlop={8} style={{ paddingHorizontal: space.sm, paddingVertical: 4 }}>
-                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === rows.length - 1 ? colors.line : colors.ink }}>↓</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="아래로" onPress={() => move(i, 1)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
+                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === rows.length - 1 ? colors.line : colors.muted }}>↓</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="장 지우기" onPress={() => remove(row.key)} hitSlop={8} style={{ paddingHorizontal: space.sm, paddingVertical: 4 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="장 지우기" onPress={() => remove(row.key)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
                   <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.muted }}>지우기</Text>
                 </Pressable>
+                {has ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => router.push({ pathname: '/read/[id]/[no]', params: { id: bookId, no: String(row.no) } })}
+                    hitSlop={10}
+                    style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}
+                  >
+                    <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.accent }}>
+                      {chars(row.content).toLocaleString()}자 · 읽기
+                    </Text>
+                  </Pressable>
+                ) : null}
               </View>
               {writing ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', paddingRight: space.sm }}>
                   <ActivityIndicator color={colors.accent} size="small" />
-                  <Text style={[type.small, { marginLeft: space.sm }]}>쓰는 중…</Text>
+                  <Text style={[type.small, { marginLeft: space.xs }]}>쓰는 중…</Text>
                 </View>
               ) : (
                 <Pressable
@@ -379,14 +399,8 @@ export default function TocDesign() {
                     const target = saved.find((r) => r.key === row.key) ?? row;
                     await writeOne(target);
                   }}
-                  style={{
-                    paddingHorizontal: space.md,
-                    paddingVertical: 6,
-                    borderRadius: radius.pill,
-                    borderWidth: 1,
-                    borderColor: has ? colors.line : colors.accent,
-                    backgroundColor: has ? colors.white : colors.tint,
-                  }}
+                  hitSlop={8}
+                  style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}
                 >
                   <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: has ? colors.muted : colors.accent }}>
                     {has ? '다시 쓰기' : '✍️ 이 장 쓰기'}
@@ -412,15 +426,15 @@ export default function TocDesign() {
           opacity: pressed ? 0.6 : 1,
         })}
       >
-        <Text style={{ fontFamily: fonts.sansMedium, fontSize: 14, color: colors.ink }}>＋ 장 추가</Text>
+        <Text style={{ fontFamily: fonts.sansMedium, fontSize: 14, color: colors.muted }}>＋ 장 추가</Text>
       </Pressable>
 
       {batch ? (
         <Card style={{ backgroundColor: colors.tint, borderColor: colors.tint }}>
           <Text style={[type.label, { fontFamily: fonts.sansBold }]}>
-            {batch.done}/{batch.total}{unit} 썼어요
+            {batch.done}/{batch.total}
+            {unit} 썼어요
           </Text>
-          <Text style={[type.small, { marginTop: 2 }]}>1장씩 차례로 씁니다. 앞 장의 말투를 그대로 이어받아요.</Text>
           <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.white, marginTop: space.sm, overflow: 'hidden' }}>
             <View style={{ width: `${batch.total ? (batch.done / batch.total) * 100 : 0}%`, height: 6, backgroundColor: colors.accent }} />
           </View>
@@ -432,85 +446,67 @@ export default function TocDesign() {
 
       {rows.length ? (
         <>
-          <Button label={busy ? '쓰는 중…' : `✍️ 다음 1${unit} 쓰기`} onPress={writeNext} loading={!!writingKey} disabled={busy || saving} />
-          {rows.some((r) => !r.content.trim()) ? (
-            <Button
-              variant="secondary"
-              label={busy ? '쓰는 중…' : '전체 이어서 쓰기'}
-              onPress={writeAll}
-              disabled={busy || saving}
-              style={{ marginTop: space.sm }}
+          <Button
+            label={busy ? '쓰는 중…' : allWritten ? '② 엮기로 넘어가기' : `✍️ 다음 1${unit} 쓰기`}
+            onPress={allWritten ? goWeave : writeNext}
+            loading={!!writingKey}
+            disabled={busy || saving}
+            style={{ marginTop: space.xs }}
+          />
+          <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: space.lg, paddingVertical: space.md }}>
+            {!allWritten ? <LinkButton label="전체 이어 쓰기" onPress={writeAll} disabled={busy || saving} /> : null}
+            <LinkButton label="목차 저장" onPress={saveToc} disabled={busy || saving} />
+            <LinkButton label="다시 짜기" onPress={() => setAskReplan((v) => !v)} disabled={busy || saving} />
+            <LinkButton
+              label="책 홈"
+              onPress={() => router.navigate({ pathname: '/book/[id]', params: { id: bookId } })}
             />
-          ) : null}
+          </View>
         </>
       ) : null}
 
-      <Text style={[type.label, { fontFamily: fonts.sansBold, marginTop: space.xl, marginBottom: space.sm }]}>
-        목차가 마음에 안 들면
-      </Text>
-      <View
-        style={{
-          backgroundColor: colors.white,
-          borderWidth: 1,
-          borderColor: colors.line,
-          borderRadius: radius.md,
-          paddingHorizontal: space.md,
-          marginBottom: space.sm,
-        }}
-      >
-        <TextInput
-          value={feedback}
-          onChangeText={setFeedback}
-          placeholder="예) 3장을 더 구체적으로, 앞은 가볍게 뒤는 무겁게"
-          placeholderTextColor={colors.muted}
-          maxLength={200}
-          multiline
-          style={{
-            minHeight: 60,
-            paddingVertical: 12,
-            fontFamily: fonts.sans,
-            fontSize: 14,
-            lineHeight: 20,
-            color: colors.ink,
-            textAlignVertical: 'center',
-          }}
-        />
-      </View>
-      <Button
-        variant="secondary"
-        label={replanning ? '다시 짜는 중…' : '🧭 AI에게 목차 다시 짜기'}
-        onPress={replan}
-        loading={replanning}
-        disabled={busy || saving}
-      />
-      <Text style={[type.small, { marginTop: space.xs }]}>
-        이미 쓴 장의 본문은 지우지 않습니다. 제목과 줄거리만 새로 잡습니다.
-      </Text>
-
-      <Button
-        variant="secondary"
-        label={saving ? '저장 중…' : '목차 저장'}
-        onPress={() => persist().then((saved) => saved && setNotice('목차를 저장했어요.'))}
-        loading={saving}
-        disabled={busy}
-        style={{ marginTop: space.md }}
-      />
-      <Text style={[type.small, { marginTop: space.xs, marginBottom: space.lg }]}>
-        제목·순서는 저장해야 책에 반영됩니다. 장을 쓸 때는 먼저 저장한 뒤 씁니다.
-      </Text>
-
-      <View style={{ flexDirection: 'row', gap: space.sm }}>
-        <View style={{ flex: 1 }}>
-          <Button variant="secondary" label="책 홈" onPress={() => router.replace({ pathname: '/book/[id]', params: { id: bookId } })} />
-        </View>
-        <View style={{ flex: 1 }}>
+      {askReplan ? (
+        <View style={{ marginTop: space.xs }}>
+          <View
+            style={{
+              backgroundColor: colors.white,
+              borderWidth: 1,
+              borderColor: colors.line,
+              borderRadius: radius.md,
+              paddingHorizontal: space.md,
+              marginBottom: space.sm,
+            }}
+          >
+            <TextInput
+              value={feedback}
+              onChangeText={setFeedback}
+              placeholder="예) 3장을 더 구체적으로, 앞은 가볍게 뒤는 무겁게"
+              placeholderTextColor={colors.muted}
+              maxLength={200}
+              multiline
+              style={{
+                minHeight: 56,
+                paddingVertical: 12,
+                fontFamily: fonts.sans,
+                fontSize: 14,
+                lineHeight: 20,
+                color: colors.ink,
+                textAlignVertical: 'center',
+              }}
+            />
+          </View>
           <Button
-            label="완성 · 투고"
-            onPress={() => router.push({ pathname: '/book/[id]/publish', params: { id: bookId } })}
-            disabled={!written}
+            variant="secondary"
+            label={replanning ? '다시 짜는 중…' : 'AI에게 목차 다시 짜기'}
+            onPress={replan}
+            loading={replanning}
+            disabled={busy || saving}
           />
+          <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+            쓴 장의 본문은 지우지 않고 제목·줄거리만 새로 잡습니다.
+          </Text>
         </View>
-      </View>
+      ) : null}
     </Screen>
   );
 }
