@@ -6,8 +6,11 @@ import { Alert, Linking, Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../../components/BookCover';
 import { BookStepBar } from '../../../components/BookStepBar';
 import { ExportPanel } from '../../../components/ExportPanel';
+import { ExportPaywall } from '../../../components/ExportPaywall';
 import { Button, Card, ErrorText, Loading, Screen } from '../../../components/ui';
+import { useExportAccess } from '../../../lib/exportAccess';
 import type { ExportResult } from '../../../lib/exportFiles';
+import { EXPORT_TEST_BYPASS } from '../../../lib/purchases';
 import type { CoverStyle } from '../../../lib/genreData';
 import { genreName } from '../../../lib/genres';
 import { supabase } from '../../../lib/supabase';
@@ -54,9 +57,15 @@ function LinkButton({ label, onPress }: { label: string; onPress: () => void }) 
 }
 
 // 내보내기(③): 점검 → PDF·EPUB → (유페이퍼·출판사 투고) → 공개 범위.
+// 표지·차례·판형 점검은 누구나 된다. 파일 만들기와 투고만 이 책 패키지(4,900원) 또는 글로 Pro가 필요하다.
 // 투고는 앱이 대신 보내지 않는다. 메일 앱을 열어 주고, 주소·제목·본문은 앱이 채워 준다.
 export default function Publish() {
   const { id } = useLocalSearchParams<{ id: string }>();
+  const { access: exportAccess } = useExportAccess(id);
+  const [paywall, setPaywall] = useState(false);
+  // 개발·테스트용: 스토어 상품 등록 전에 결제 화면을 확인하고 끝까지 진행할 때만 쓴다(preview 빌드).
+  const [testUnlocked, setTestUnlocked] = useState(false);
+  const unlocked = !!exportAccess?.allowed || testUnlocked;
   const [book, setBook] = useState<Book | null>(null);
   const [chapters, setChapters] = useState<Ch[]>([]);
   const [visibility, setVisibility] = useState<'public' | 'first_chapter' | 'private'>('public');
@@ -185,13 +194,27 @@ export default function Publish() {
 
       {written.length && submission ? (
         <>
-          <ExportPanel bookId={id} variant={exported ? 'secondary' : 'primary'} onExported={setExported} />
+          <ExportPanel
+            bookId={id}
+            variant={exported ? 'secondary' : 'primary'}
+            unlocked={unlocked}
+            testMode={testUnlocked}
+            onLocked={() => setPaywall(true)}
+            onExported={setExported}
+          />
 
           {/* 유페이퍼 · 출판사 투고 — 기본은 접어 두고 필요할 때만 펼친다 */}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: more }}
-            onPress={() => setMore((v) => !v)}
+            onPress={() => {
+              // 투고 도구도 패키지에 포함된다. 잠겨 있으면 펼치는 대신 결제 안내를 띄운다.
+              if (!unlocked && !more) {
+                setPaywall(true);
+                return;
+              }
+              setMore((v) => !v);
+            }}
             style={{
               flexDirection: 'row',
               alignItems: 'center',
@@ -205,7 +228,7 @@ export default function Publish() {
             }}
           >
             <Text style={type.label}>유페이퍼 · 출판사 투고</Text>
-            <Text style={[type.small]}>{more ? '접기 ▴' : '펼치기 ▾'}</Text>
+            <Text style={[type.small]}>{more ? '접기 ▴' : unlocked ? '펼치기 ▾' : '🔒 4,900원 · Pro'}</Text>
           </Pressable>
 
           {more ? (
@@ -361,6 +384,25 @@ export default function Publish() {
           />
         </>
       )}
+
+      <ExportPaywall
+        visible={paywall}
+        bookTitle={book.title}
+        onClose={() => setPaywall(false)}
+        onSingle={() => {
+          setPaywall(false);
+          router.push({ pathname: '/subscribe', params: { reason: 'export', bookId: String(id), pick: 'single' } });
+        }}
+        onPro={() => {
+          setPaywall(false);
+          router.push({ pathname: '/subscribe', params: { reason: 'export', bookId: String(id), pick: 'pro' } });
+        }}
+        testAvailable={EXPORT_TEST_BYPASS && !unlocked}
+        onTest={() => {
+          setPaywall(false);
+          setTestUnlocked(true);
+        }}
+      />
     </Screen>
   );
 }

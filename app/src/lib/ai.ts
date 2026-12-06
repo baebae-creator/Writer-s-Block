@@ -17,21 +17,18 @@ export type WritingHelp = { output: string; generation_id: string | null; model:
 async function call<T>(body: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke('ai', { body });
   if (error) {
-    // 서버가 402로 돌려준 '오늘 무료 작품 다 씀'은 code를 살려서 던진다(앱이 구독 화면으로 안내).
-    const hit = await dailyLimitFrom(error);
-    if (hit) throw hit;
+    // 서버가 돌려준 코드(안전 정책·AI 한도)를 살려서 던진다(앱이 그대로 안내한다).
+    const coded = await codeFrom(error);
+    if (coded) throw coded;
     throw new Error(error.message ?? 'AI 요청에 실패했습니다.');
   }
   if (data?.error) {
-    const e = new Error(data.error) as Error & { code?: string; daily?: unknown };
+    const e = new Error(data.error) as Error & { code?: string };
     if (data.code) e.code = data.code;
-    if (data.daily) e.daily = data.daily;
     throw e;
   }
   return data as T;
 }
-
-const LIMIT_TEXT = '오늘 무료 작품 만들기(하루 1회)를 다 썼어요. 글로 Pro로는 작품을 무제한으로 만들 수 있어요.';
 
 /** 서버가 안전 정책으로 막았는지(민감한 단어를 순화해 다시 시도하면 된다). */
 export const isSafetyBlockedError = (e: unknown): boolean =>
@@ -41,15 +38,15 @@ export const isSafetyBlockedError = (e: unknown): boolean =>
 export const isAiLimitError = (e: unknown): boolean =>
   !!e && typeof e === 'object' && (e as { code?: string }).code === 'ai_daily_limit';
 
-/** functions.invoke가 non-2xx를 돌려줄 때 본문({code:'daily_free_limit'})을 읽어 전용 오류로 바꾼다. */
-async function dailyLimitFrom(error: unknown): Promise<(Error & { code: string }) | null> {
+/** functions.invoke가 non-2xx를 돌려줄 때 본문의 code·error를 읽어 전용 오류로 바꾼다. */
+async function codeFrom(error: unknown): Promise<(Error & { code: string }) | null> {
   const ctx = (error as { context?: Response }).context;
   if (!ctx || typeof ctx.clone !== 'function') return null;
   try {
-    const payload = (await ctx.clone().json()) as { code?: string; error?: string; message?: string };
-    if (payload?.code !== 'daily_free_limit') return null;
-    const e = new Error(payload.error ?? payload.message ?? LIMIT_TEXT) as Error & { code: string };
-    e.code = 'daily_free_limit';
+    const payload = (await ctx.clone().json()) as { code?: string; error?: string };
+    if (!payload?.code) return null;
+    const e = new Error(payload.error ?? 'AI 요청에 실패했습니다.') as Error & { code: string };
+    e.code = payload.code;
     return e;
   } catch {
     return null;

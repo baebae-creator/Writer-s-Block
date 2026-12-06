@@ -1,14 +1,10 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../components/ContinueSheet';
-import { Button, ErrorText, Screen } from '../../components/ui';
+import { ErrorText, Screen } from '../../components/ui';
 import { isAiLimitError, isSafetyBlockedError, planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
-import {
-  claimCreation, DAILY_LIMIT_MESSAGE, dailyLimitReached, fetchCreationStatus, isDailyLimitError, releaseCreation,
-  useCreationStatus,
-} from '../../lib/creation';
 import { countObject, countPhrase, lengthGroups, type LengthKey } from '../../lib/lengths';
 import { GENRES, type GenreKey } from '../../lib/genres';
 import { composeStylePrompt, stylePresetsFor } from '../../lib/stylePresets';
@@ -18,6 +14,7 @@ import { colors, fonts, radius, space, type } from '../../lib/theme';
 // 만들기 — 한 화면에서 끝난다.
 // 위에서 아래로: 새 작품/이어 쓰기 → 장르 1줄 → 문체(접힌 줄) → 분량 3개 → 내 글 → 만들기.
 // 문체 칩은 눌렀을 때만 펼친다. 처음 화면에는 꼭 필요한 것만 남긴다.
+// 글 쓰기·이어 쓰기는 무제한 무료다. 결제는 ③ 내보내기(정식 PDF·EPUB·투고)에서만 묻는다.
 const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'novel', 'poetry', 'practical', 'travel', 'philosophy', 'lyrics'];
 
 const SAMPLES: { label: string; text: string }[] = [
@@ -89,10 +86,6 @@ export default function Create() {
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<WriteProgress | null>(null);
-  // 무료는 하루 1작품. 오늘 몫을 다 썼으면 만들기 전에 글로 Pro로 안내한다.
-  const { status: daily, reload: reloadDaily } = useCreationStatus();
-  const [paywall, setPaywall] = useState<{ body?: string } | null>(null);
-  const limited = dailyLimitReached(daily);
 
   // 이어 쓰기: 내 책장에서 작품 고르기
   const [books, setBooks] = useState<ShelfBook[] | null>(null);
@@ -211,13 +204,6 @@ export default function Create() {
     try {
       const current = await ensureSession();
 
-      // 무료는 하루 1작품. 오늘 몫을 다 썼으면 작품을 열기 전에 구독으로 안내한다.
-      if (dailyLimitReached(await fetchCreationStatus())) {
-        setBusy(false);
-        setPaywall({ body: DAILY_LIMIT_MESSAGE });
-        return;
-      }
-
       // 작품을 먼저 열고(제목은 곧 바뀐다), 서버가 제목·표지·장들을 채운다.
       const { data: book, error: bookError } = await supabase
         .from('books')
@@ -233,16 +219,6 @@ export default function Create() {
       if (bookError || !book) throw new Error(bookError?.message ?? '작품을 열지 못했어요.');
       createdId = book.id;
 
-      // 오늘 몫을 서버에 잡는다(원자적). 다른 기기에서 먼저 썼으면 여기서 막히고 연 책은 지운다.
-      const claim = await claimCreation(book.id);
-      reloadDaily();
-      if (claim && !claim.allowed) {
-        await supabase.from('books').delete().eq('id', book.id);
-        setBusy(false);
-        setPaywall({ body: claim.message ?? DAILY_LIMIT_MESSAGE });
-        return;
-      }
-
       // 목차 먼저: 본문을 한꺼번에 쓰지 않고, 제목·줄거리만 받아 목차 화면으로 넘긴다.
       // 거기서 고치고, 순서를 바꾸고, '1장씩' 쓰면 된다.
       if (willPlanToc) {
@@ -250,7 +226,7 @@ export default function Create() {
           chapterCount: count,
           stylePrompt,
         }).catch((e) => {
-          if (isDailyLimitError(e) || isSafetyBlockedError(e) || isAiLimitError(e)) throw e;
+          if (isSafetyBlockedError(e) || isAiLimitError(e)) throw e;
           return null;
         });
         setBusy(false);
@@ -279,16 +255,14 @@ export default function Create() {
         writeError = e;
         result = null;
       }
-      // 서버가 '오늘 무료 작품 다 씀'·'안전 정책'으로 막았으면 여기서 멈추고 알린다(빈 책은 지운다).
-      if (writeError && (isDailyLimitError(writeError) || isSafetyBlockedError(writeError) || isAiLimitError(writeError))) {
+      // 서버가 '안전 정책'으로 막았으면 여기서 멈추고 알린다(빈 책은 지운다).
+      if (writeError && (isSafetyBlockedError(writeError) || isAiLimitError(writeError))) {
         throw writeError;
       }
 
-      // 서버가 한 장도 쓰지 못했으면 원문을 1장으로 붙이지 않는다. 이유를 그대로 알리고 오늘 몫을 돌려준다.
+      // 서버가 한 장도 쓰지 못했으면 원문을 1장으로 붙이지 않는다. 이유를 그대로 알리고 연 빈 책은 지운다.
       if (!result || !result.chapters.length) {
-        const freed = await releaseCreation(book.id);
-        if (freed) await supabase.from('books').delete().eq('id', book.id).then(() => undefined, () => undefined);
-        reloadDaily();
+        await supabase.from('books').delete().eq('id', book.id).then(() => undefined, () => undefined);
         setBusy(false);
         setError(
           result?.notice ??
@@ -308,20 +282,15 @@ export default function Create() {
       router.replace({ pathname: '/read/[id]/[no]', params: { id: book.id, no: '1' } });
     } catch (e) {
       setBusy(false);
-      // 서버가 '오늘 무료 작품 다 씀'으로 막았으면 연 책을 지우고 구독으로 안내한다.
-      if (isDailyLimitError(e)) {
-        if (createdId) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
-        reloadDaily();
-        setPaywall({ body: e instanceof Error ? e.message : DAILY_LIMIT_MESSAGE });
-        return;
-      }
-      // 안전 정책·AI 한도로 아무 글도 못 썼으면 오늘 몫을 돌려주고(장이 없을 때) 바로 다시 시도할 수 있게 한다.
+      // 안전 정책·AI 한도로 아무 글도 못 썼으면 연 빈 책을 지워 바로 다시 시도할 수 있게 한다.
       if (isSafetyBlockedError(e) || isAiLimitError(e)) {
         if (createdId) {
-          const freed = await releaseCreation(createdId);
-          if (freed) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
+          const { count } = await supabase
+            .from('chapters')
+            .select('id', { count: 'exact', head: true })
+            .eq('book_id', createdId);
+          if (!count) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
         }
-        reloadDaily();
       }
       setError(e instanceof Error ? e.message : '작품을 만들지 못했어요. 다시 한 번 눌러 주세요.');
     }
@@ -340,11 +309,7 @@ export default function Create() {
       setError(e instanceof Error ? e.message : '지금은 시작할 수 없어요.');
       return;
     }
-    // 단계별로 쓰는 길도 '새 작품'이다. 무료는 하루 1작품까지만.
-    if (dailyLimitReached(await fetchCreationStatus())) {
-      setPaywall({ body: DAILY_LIMIT_MESSAGE });
-      return;
-    }
+    // 단계별로 쓰는 길도 새 작품이다. 글 쓰기는 무제한 무료다.
     setError(null);
     setBusy(true);
     const { data, error: e } = await supabase
@@ -361,14 +326,6 @@ export default function Create() {
     setBusy(false);
     if (e || !data) {
       setError(e?.message ?? '책을 열지 못했어요.');
-      return;
-    }
-    // 오늘 몫을 서버에 잡는다. 이미 다른 작품으로 썼다면 연 책을 지우고 구독으로 안내한다.
-    const claim = await claimCreation(data.id);
-    reloadDaily();
-    if (claim && !claim.allowed) {
-      await supabase.from('books').delete().eq('id', data.id);
-      setPaywall({ body: claim.message ?? DAILY_LIMIT_MESSAGE });
       return;
     }
     setText('');
@@ -815,31 +772,6 @@ export default function Create() {
 
           <ErrorText message={error} />
 
-          {/* 오늘 무료 작품 생성 상태 — 누르면 글로 Pro 안내 */}
-          {daily && !daily.pro ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push({ pathname: '/subscribe', params: { reason: 'daily' } })}
-              style={{
-                alignSelf: 'center',
-                flexDirection: 'row',
-                alignItems: 'center',
-                height: 32,
-                paddingHorizontal: space.md,
-                borderRadius: radius.pill,
-                borderWidth: 1,
-                borderColor: limited ? colors.accent : colors.line,
-                backgroundColor: limited ? colors.tint : colors.white,
-                marginBottom: space.sm,
-              }}
-            >
-              <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: limited ? colors.accent : colors.muted }}>
-                {limited ? `오늘 무료 작품 ${daily.used}/${daily.limit} 사용` : `오늘 무료 작품 ${daily.used}/${daily.limit}`}
-                {' · '}Pro는 무제한 ›
-              </Text>
-            </Pressable>
-          ) : null}
-
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ disabled: busy }}
@@ -881,39 +813,6 @@ export default function Create() {
           }}
         />
       ) : null}
-
-      <PaywallSheet visible={!!paywall} body={paywall?.body} onClose={() => setPaywall(null)} />
     </Screen>
-  );
-}
-
-// 오늘 무료 작품을 다 쓴 뒤 — 조용히 막지 않고 글로 Pro로 안내한다.
-function PaywallSheet({ visible, body, onClose }: { visible: boolean; body?: string; onClose: () => void }) {
-  return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable
-        accessibilityRole="button"
-        onPress={onClose}
-        style={{ flex: 1, backgroundColor: 'rgba(26,24,22,0.45)', justifyContent: 'center', padding: space.xl }}
-      >
-        <Pressable onPress={() => {}} style={{ backgroundColor: colors.paper, borderRadius: radius.lg, padding: space.xl }}>
-          <Text style={type.brand}>GLOW · 글로 PRO</Text>
-          <Text style={[type.title, { marginTop: space.sm }]}>오늘 무료 작품은{`\n`}다 만들었어요</Text>
-          <Text style={[type.body, { marginTop: space.sm }]}>{body ?? DAILY_LIMIT_MESSAGE}</Text>
-          <View style={{ marginTop: space.lg }}>
-            <Button
-              label="글로 Pro 보기 · 월 3,000원"
-              onPress={() => {
-                onClose();
-                router.push({ pathname: '/subscribe', params: { reason: 'daily' } });
-              }}
-            />
-            <Pressable accessibilityRole="button" onPress={onClose} style={{ paddingVertical: space.md }}>
-              <Text style={[type.small, { textAlign: 'center' }]}>내일 다시 만들기</Text>
-            </Pressable>
-          </View>
-        </Pressable>
-      </Pressable>
-    </Modal>
   );
 }

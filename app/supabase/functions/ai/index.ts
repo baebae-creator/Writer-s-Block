@@ -12,7 +12,7 @@
 //   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문, 소재 카드 뽑기)
 //   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기·한 방 생성)
 //   AI_GEMINI_MODEL       기본 gemini-3.5-flash-lite (Gemini로 쓸 때)
-//   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60
+//   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60 (운영은 400 — 남용 방지용)
 // 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { stagesFor, type Question } from './interviewBank.ts';
@@ -90,19 +90,7 @@ Deno.serve(async (req) => {
     .maybeSingle();
   if (!book) return json({ error: '책을 찾을 수 없습니다.' }, 404);
 
-  // 무료는 작품을 하루 1회만 새로 만들 수 있다(Asia/Seoul 자정 기준).
-  // 이미 시작한 작품의 장 쓰기·이어 쓰기·합본은 막지 않는다 — 책 쓰다가 중간에 막히면 안 되니까.
-  if (await startsNewWork(db, body)) {
-    const gate = await claimDailyCreation(db, user.id, body.book_id);
-    if (!gate.allowed) {
-      return json({
-        error: gate.message ?? '오늘 무료 작품 만들기(하루 1회)를 다 썼어요.',
-        code: gate.code ?? 'daily_free_limit',
-        daily: { used: gate.used ?? 1, limit: gate.limit ?? 1, day: gate.day, pro: !!gate.pro },
-      }, 402);
-    }
-  }
-
+  // 글 쓰기·이어 쓰기는 무제한 무료다. 한도는 AI 호출 수(AI_DAILY_LIMIT)로만 막는다(남용 방지).
   const style = await loadStyle(db, book);
 
   try {
@@ -154,39 +142,7 @@ Deno.serve(async (req) => {
   }
 });
 
-// ---------------------------------------------------- 무료 하루 1회 작품 생성
-type Gate = {
-  allowed: boolean; pro?: boolean; used?: number; limit?: number; day?: string;
-  book_id?: string | null; code?: string; message?: string | null;
-};
-
-/** 이 요청이 '새 작품 만들기'인가. 목차만 다시 짜는 경우(이미 장이 있는 책)는 새 작품이 아니다. */
-async function startsNewWork(db: SupabaseClient, body: Body): Promise<boolean> {
-  if (body.mode === 'one_shot' && (body.start_chapter ?? 1) <= 1) return true;
-  if (body.mode !== 'plan_toc') return false;
-  // plan_toc은 새 책의 목차를 짤 때도, 이미 쓴 책의 목차를 다시 짤 때도 불린다.
-  // 장이 하나라도 있으면 '이미 시작한 작품'이므로 세지 않는다.
-  const { count } = await db
-    .from('chapters')
-    .select('id', { count: 'exact', head: true })
-    .eq('book_id', body.book_id);
-  return (count ?? 0) === 0;
-}
-
-/** 오늘(KST) 무료 작품 생성 1회를 잡는다. 구독자는 항상 통과하고, 같은 책으로 다시 부르면 통과한다. */
-async function claimDailyCreation(db: SupabaseClient, userId: string, bookId: string): Promise<Gate> {
-  try {
-    const { data, error } = await db.rpc('claim_daily_creation', { p_book_id: bookId });
-    if (error) throw error;
-    return (data ?? { allowed: true }) as Gate;
-  } catch (e) {
-    // 한도 확인이 실패해도 작가의 창작을 막지는 않는다(로그만 남긴다).
-    console.error('claim_daily_creation', userId, e);
-    return { allowed: true };
-  }
-}
-
-// ------------------------------------------------------------------ 문체
+// ---------------------------------------------------------------- 문체
 type Book = {
   id: string; genre: string; title: string; one_liner: string; assist_level: string;
   subtitle: string | null; logline: string | null;

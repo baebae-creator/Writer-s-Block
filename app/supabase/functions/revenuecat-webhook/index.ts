@@ -18,6 +18,9 @@ const KEEP = new Set([
   'SUBSCRIPTION_EXTENDED', 'CANCELLATION', 'BILLING_ISSUE', 'TEMPORARY_ENTITLEMENT_GRANT',
 ]);
 
+// '이 책만 정식 출판 패키지 4,900원' — 구독이 아니라 그 책 한 권의 잠금만 푼다.
+const BOOK_EXPORT_PRODUCT = 'glow_book_export_4900';
+
 type RcEvent = {
   id: string;
   type: string;
@@ -83,6 +86,46 @@ Deno.serve(async (req) => {
   if (!profile) return reply(200, { ok: true, skipped: 'unknown user' });
 
   const ts = event.event_timestamp_ms ?? Date.now();
+
+  // 단건 '이 책만' 구매: 구독 표를 건드리지 않고 book_unlocks 에 그 책 한 권을 연다.
+  // 웹훅에는 책 id가 없다 → 앱이 결제 직전 남긴 구매 의도(pending intent)를 꺼내 쓴다.
+  if (event.product_id === BOOK_EXPORT_PRODUCT) {
+    if (!['NON_RENEWING_PURCHASE', 'INITIAL_PURCHASE'].includes(event.type)) {
+      return reply(200, { ok: true, skipped: `book export: ${event.type}` });
+    }
+    const { data: bookId, error: intentErr } = await db.rpc('pending_book_purchase_intent', {
+      p_user_id: userId,
+      p_product_id: BOOK_EXPORT_PRODUCT,
+    });
+    if (intentErr) {
+      console.error('intent error', intentErr);
+      await db.from('revenuecat_events').delete().eq('id', event.id);
+      return reply(500, { error: 'intent failed' });
+    }
+    if (!bookId) return reply(200, { ok: true, skipped: 'no purchase intent' });
+    const { error: unlockErr } = await db.from('book_unlocks').upsert(
+      {
+        user_id: userId,
+        book_id: bookId,
+        product_id: BOOK_EXPORT_PRODUCT,
+        store: event.store ?? null,
+        environment: event.environment ?? null,
+      },
+      { onConflict: 'user_id,book_id' },
+    );
+    if (unlockErr) {
+      console.error('unlock error', unlockErr);
+      await db.from('revenuecat_events').delete().eq('id', event.id);
+      return reply(500, { error: 'unlock failed' });
+    }
+    await db.rpc('clear_book_purchase_intent', {
+      p_user_id: userId,
+      p_product_id: BOOK_EXPORT_PRODUCT,
+      p_book_id: bookId,
+    });
+    return reply(200, { ok: true, user: userId, type: event.type, book_id: bookId, unlocked: 'book' });
+  }
+
   const { data: current } = await db.from('subscriptions').select('last_event_ms').eq('user_id', userId).maybeSingle();
   if (current && current.last_event_ms > ts) return reply(200, { ok: true, skipped: 'older event' });
 
