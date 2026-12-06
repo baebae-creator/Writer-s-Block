@@ -114,6 +114,14 @@ Deno.serve(async (req) => {
     if (body.mode === 'write_chapter') return json(await writeOneChapter(db, user.id, book, style, body));
     return json(await writingHelp(db, user.id, book, style, body));
   } catch (e) {
+    // 안전 필터로 막힌 경우: 원문을 그대로 붙여 넣지 않고, 왜 막혔는지 분명히 알린다.
+    if (e instanceof SafetyBlockError) {
+      console.error('safety blocked', e.detail ?? '');
+      return json({
+        error: '안전 정책에 걸려 작품을 쓰지 못했어요. 민감한 단어를 조금 순화해서 다시 시도해 주세요.',
+        code: 'safety_blocked',
+      });
+    }
     console.error(e);
     if (body.mode === 'one_shot' && (body.start_chapter ?? 1) <= 1) {
       // 예상하지 못한 오류가 나도 첫 장은 남긴다: 적어 준 문장으로 한 장짜리 책을 엮어 돌려준다.
@@ -240,6 +248,23 @@ async function callModel(model: string, system: string, user: string, maxTokens:
 }
 
 // Gemini(Google AI Studio 키). Anthropic 키가 없을 때 같은 일을 한다.
+// 문학·회고록은 거친 경험(폭력·성·차별)을 다루는 일이 많아 기본 안전 임계값에 걸리면 글이 통째로 막힌다.
+// 그래서 네 범주를 '높은 위험만 막기(BLOCK_ONLY_HIGH)'로 낮춰 두고, 그래도 막히면 솔직하게 알린다.
+const SAFETY_SETTINGS = [
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+];
+
+/** 안전 정책으로 막혔을 때. 규칙 기반으로 얼버무리지 않고 저자에게 그대로 알린다. */
+export class SafetyBlockError extends Error {
+  constructor(public detail?: string) {
+    super('safety_blocked');
+    this.name = 'SafetyBlockError';
+  }
+}
+
 async function callGemini(model: string, system: string, user: string, maxTokens: number, jsonOut: boolean): Promise<string | null> {
   if (!GEMINI_KEY) return null;
   const res = await fetch(
@@ -250,6 +275,7 @@ async function callGemini(model: string, system: string, user: string, maxTokens
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: user }] }],
+        safetySettings: SAFETY_SETTINGS,
         generationConfig: {
           maxOutputTokens: maxTokens,
           temperature: 0.9,
@@ -266,7 +292,11 @@ async function callGemini(model: string, system: string, user: string, maxTokens
   const parts = data?.candidates?.[0]?.content?.parts ?? [];
   const text = parts.map((p: { text?: string }) => p.text ?? '').join('').trim();
   if (!text) {
-    console.error('gemini empty', JSON.stringify(data?.candidates?.[0]?.finishReason ?? data?.promptFeedback ?? {}));
+    const finish = data?.candidates?.[0]?.finishReason as string | undefined;
+    const blockReason = data?.promptFeedback?.blockReason as string | undefined;
+    console.error('gemini empty', JSON.stringify(finish ?? blockReason ?? {}));
+    const blocked = !!blockReason || !!finish && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(finish);
+    if (blocked) throw new SafetyBlockError(blockReason ?? finish);
     return null;
   }
   return text;

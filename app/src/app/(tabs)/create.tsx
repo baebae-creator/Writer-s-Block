@@ -3,10 +3,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../components/ContinueSheet';
 import { Button, ErrorText, Screen } from '../../components/ui';
-import { planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
+import { isSafetyBlockedError, planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
 import {
-  claimCreation, DAILY_LIMIT_MESSAGE, dailyLimitReached, fetchCreationStatus, isDailyLimitError, useCreationStatus,
+  claimCreation, DAILY_LIMIT_MESSAGE, dailyLimitReached, fetchCreationStatus, isDailyLimitError, releaseCreation,
+  useCreationStatus,
 } from '../../lib/creation';
 import { countObject, countPhrase, lengthGroups, type LengthKey } from '../../lib/lengths';
 import { GENRES, type GenreKey } from '../../lib/genres';
@@ -249,7 +250,7 @@ export default function Create() {
           chapterCount: count,
           stylePrompt,
         }).catch((e) => {
-          if (isDailyLimitError(e)) throw e;
+          if (isDailyLimitError(e) || isSafetyBlockedError(e)) throw e;
           return null;
         });
         setBusy(false);
@@ -278,8 +279,8 @@ export default function Create() {
         writeError = e;
         result = null;
       }
-      // 서버가 '오늘 무료 작품 다 씀'으로 막았으면 여기서 멈추고 구독으로 안내한다(빈 책은 지운다).
-      if (writeError && isDailyLimitError(writeError)) throw writeError;
+      // 서버가 '오늘 무료 작품 다 씀'·'안전 정책'으로 막았으면 여기서 멈추고 알린다(빈 책은 지운다).
+      if (writeError && (isDailyLimitError(writeError) || isSafetyBlockedError(writeError))) throw writeError;
 
       // 서버가 한 장도 저장하지 못했으면 앱이 마저 채운다. 그래도 작품은 열린다.
       if (!result || !result.chapters.length) {
@@ -306,12 +307,20 @@ export default function Create() {
       router.replace({ pathname: '/read/[id]/[no]', params: { id: book.id, no: '1' } });
     } catch (e) {
       setBusy(false);
-      // 서버도 '오늘 무료 작품 다 씀'으로 막았다면 연 책을 지우고 구독으로 안내한다.
+      // 서버가 '오늘 무료 작품 다 씀'으로 막았으면 연 책을 지우고 구독으로 안내한다.
       if (isDailyLimitError(e)) {
         if (createdId) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
         reloadDaily();
         setPaywall({ body: e instanceof Error ? e.message : DAILY_LIMIT_MESSAGE });
         return;
+      }
+      // 안전 정책에 걸렸으면 오늘 몫을 돌려주고(아무 장도 안 썼을 때) 바로 다시 시도할 수 있게 한다.
+      if (isSafetyBlockedError(e)) {
+        if (createdId) {
+          const freed = await releaseCreation(createdId);
+          if (freed) await supabase.from('books').delete().eq('id', createdId).then(() => undefined, () => undefined);
+        }
+        reloadDaily();
       }
       setError(e instanceof Error ? e.message : '작품을 만들지 못했어요. 다시 한 번 눌러 주세요.');
     }

@@ -33,6 +33,13 @@ export async function claimCreation(bookId: string): Promise<CreationStatus | nu
   return data as CreationStatus;
 }
 
+/** 아무 장도 쓰지 못했을 때 오늘 몫을 돌려준다(그 작품에 장이 없을 때만 서버가 놓아준다). */
+export async function releaseCreation(bookId: string): Promise<boolean> {
+  const { data, error } = await supabase.rpc('release_daily_creation', { p_book_id: bookId });
+  if (error) return false;
+  return data === true;
+}
+
 export const dailyLimitReached = (s: CreationStatus | null) => !!s && !s.pro && s.used >= s.limit;
 
 /** 화면에 들어올 때마다 오늘 상태를 받아 온다. */

@@ -82,6 +82,24 @@ $$;
 revoke execute on function public.claim_daily_creation(uuid) from public, anon;
 grant execute on function public.claim_daily_creation(uuid) to authenticated;
 
+-- 오늘 잡아 둔 몫을 놓아준다. AI가 안전 정책 등으로 아무 장도 쓰지 못했을 때, 오늘의 무료 1회를 잃지 않게.
+-- (아무 장도 없는 그 작품만 놓아준다 — 쓰다 만 책으로는 남용할 수 없다)
+create or replace function public.release_daily_creation(p_book_id uuid) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare
+  uid uuid := (select auth.uid());
+  today date := (now() at time zone 'Asia/Seoul')::date;
+begin
+  if uid is null then return false; end if;
+  if exists (select 1 from public.chapters c where c.book_id = p_book_id) then return false; end if;
+  delete from private.daily_creations d
+   where d.user_id = uid and d.day = today and d.book_id is not distinct from p_book_id;
+  return found;
+end;
+$$;
+revoke execute on function public.release_daily_creation(uuid) from public, anon;
+grant execute on function public.release_daily_creation(uuid) to authenticated;
+
 -- 앱 화면 표시용: 오늘 무료 작품 생성 상태(남은 횟수 표시·구독 안내).
 -- private.daily_creations는 private 스키마라 앱 역할이 직접 읽지 못하므로 definer로 감싼다(본인 것만 본다).
 create or replace function public.creation_status() returns jsonb

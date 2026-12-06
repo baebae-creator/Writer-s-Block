@@ -33,6 +33,10 @@ async function call<T>(body: Record<string, unknown>): Promise<T> {
 
 const LIMIT_TEXT = '오늘 무료 작품 만들기(하루 1회)를 다 썼어요. 글로 Pro로는 작품을 무제한으로 만들 수 있어요.';
 
+/** 서버가 안전 정책으로 막았는지(민감한 단어를 순화해 다시 시도하면 된다). */
+export const isSafetyBlockedError = (e: unknown): boolean =>
+  !!e && typeof e === 'object' && (e as { code?: string }).code === 'safety_blocked';
+
 /** functions.invoke가 non-2xx를 돌려줄 때 본문({code:'daily_free_limit'})을 읽어 전용 오류로 바꾼다. */
 async function dailyLimitFrom(error: unknown): Promise<(Error & { code: string }) | null> {
   const ctx = (error as { context?: Response }).context;
