@@ -70,7 +70,7 @@ export default function ContinueSheet({
     setBusy(true);
     setError(null);
     setNotice(null);
-    setProgress({ written: 0, total: count, writing: [existingCount + 1, Math.min(count, 2) + existingCount] });
+    setProgress({ written: 0, total: count, writing: [1, 2] });
     try {
       const result = await continueBookInBatches(bookId, {
         addCount: count,
@@ -145,7 +145,7 @@ export default function ContinueSheet({
                 </Text>
                 <Text style={[type.small, { textAlign: 'center', marginTop: space.xs }]}>
                   {progress?.writing
-                    ? `${progress.writing[0]}~${progress.writing[1]}${unit} 쓰는 중…`
+                    ? `${existingCount + progress.writing[0]}~${existingCount + progress.writing[1]}${unit} 쓰는 중…`
                     : '마무리하고 있어요…'}
                 </Text>
                 <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.line, marginTop: space.lg, overflow: 'hidden' }}>
