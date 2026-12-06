@@ -54,8 +54,9 @@ def _json(method: str, path: str, jwt: str, payload=None, prefer: str | None = N
     if prefer:
         headers["Prefer"] = prefer
     status, raw = _request(method, path, jwt, json.dumps(payload).encode() if payload is not None else None, headers)
-    if status >= 400:
-        raise ExportError(f"Supabase 오류({status}): {raw[:200].decode('utf-8', 'replace')}", 502 if status >= 500 else status)
+    # 3xx(예: PostgREST 300 PGRST201 'which relationship?')는 성공이 아니다. 본문을 오류로 올린다.
+    if status >= 300:
+        raise ExportError(f"Supabase 오류({status}): {raw[:300].decode('utf-8', 'replace')}", 502 if status >= 500 else 400)
     return json.loads(raw) if raw else None
 
 
@@ -68,9 +69,11 @@ def current_user(jwt: str) -> str:
 
 def load_book(jwt: str, book_id: str) -> dict:
     q = urllib.parse.quote
+    # books↔profiles 임베드는 FK를 반드시 지정한다. 지정하지 않으면 read_passes·reading_progress까지
+    # 다대다 관계로 보여 PostgREST가 300(PGRST201)을 돌려주고, 그 응답이 dict라 rows[0]에서 터졌다.
     rows = _json("GET", f"/rest/v1/books?id=eq.{q(book_id)}&select=id,author_id,title,subtitle,genre,logline,"
-                        f"cover_style,cover_primary,cover_secondary,profiles(nickname,bio)", jwt)
-    if not rows:
+                        f"cover_style,cover_primary,cover_secondary,profiles!books_author_id_fkey(nickname,bio)", jwt)
+    if not isinstance(rows, list) or not rows:
         raise ExportError("책을 찾을 수 없습니다.", 404)
     chapters = _json("GET", f"/rest/v1/chapters?book_id=eq.{q(book_id)}&select=no,title,content&order=no", jwt)
     return {**rows[0], "chapters": chapters or []}

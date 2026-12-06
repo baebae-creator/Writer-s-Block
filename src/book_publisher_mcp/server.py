@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import os
 import tempfile
+import traceback
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -1084,6 +1085,9 @@ def _register_routes() -> None:
             return JSONResponse(res, headers=cors)
         except cloud_export.ExportError as e:
             return JSONResponse({"error": str(e)}, status_code=e.status, headers=cors)
+        except Exception:  # noqa: BLE001 — 어떤 오류든 앱에는 JSON으로 알린다(빈 응답·HTML 대신)
+            traceback.print_exc()
+            return JSONResponse({"error": "파일을 만들지 못했습니다. 잠시 후 다시 시도해 주세요."}, status_code=500, headers=cors)
 
     # ---- 경험서재 앱 로그인 보조 페이지(가입 확인·비밀번호 재설정 메일 링크가 열리는 곳)
     @mcp.custom_route("/auth/confirmed", methods=["GET"])
