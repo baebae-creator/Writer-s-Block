@@ -361,14 +361,14 @@ export default function TocDesign() {
             />
 
             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 20 }}>
-                <Pressable accessibilityRole="button" accessibilityLabel="위로" onPress={() => move(i, -1)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', flex: 1, paddingLeft: 12 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="위로" onPress={() => move(i, -1)} hitSlop={10} style={{ paddingHorizontal: 6, paddingVertical: 6 }}>
                   <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === 0 ? colors.line : colors.muted }}>↑</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="아래로" onPress={() => move(i, 1)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="아래로" onPress={() => move(i, 1)} hitSlop={10} style={{ paddingHorizontal: 6, paddingVertical: 6 }}>
                   <Text style={{ fontFamily: fonts.sansBold, fontSize: 15, color: i === rows.length - 1 ? colors.line : colors.muted }}>↓</Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="장 지우기" onPress={() => remove(row.key)} hitSlop={10} style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel="장 지우기" onPress={() => remove(row.key)} hitSlop={10} style={{ paddingHorizontal: 6, paddingVertical: 6 }}>
                   <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.muted }}>지우기</Text>
                 </Pressable>
                 {has ? (
@@ -376,7 +376,7 @@ export default function TocDesign() {
                     accessibilityRole="button"
                     onPress={() => router.push({ pathname: '/read/[id]/[no]', params: { id: bookId, no: String(row.no) } })}
                     hitSlop={10}
-                    style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}
+                    style={{ paddingHorizontal: 6, paddingVertical: 6 }}
                   >
                     <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.accent }}>
                       {chars(row.content).toLocaleString()}자 · 읽기
@@ -400,9 +400,9 @@ export default function TocDesign() {
                     await writeOne(target);
                   }}
                   hitSlop={8}
-                  style={{ paddingHorizontal: space.sm, paddingVertical: 6 }}
+                  style={{ paddingLeft: space.sm, paddingRight: 4, paddingVertical: 6, flexShrink: 0 }}
                 >
-                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: has ? colors.muted : colors.accent }}>
+                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: has ? colors.muted : colors.accent }} numberOfLines={1}>
                     {has ? '다시 쓰기' : '✍️ 이 장 쓰기'}
                   </Text>
                 </Pressable>
@@ -453,7 +453,7 @@ export default function TocDesign() {
             disabled={busy || saving}
             style={{ marginTop: space.xs }}
           />
-          <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: space.lg, paddingVertical: space.md }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', flexWrap: 'wrap', gap: space.md, paddingVertical: space.md }}>
             {!allWritten ? <LinkButton label="전체 이어 쓰기" onPress={writeAll} disabled={busy || saving} /> : null}
             <LinkButton label="목차 저장" onPress={saveToc} disabled={busy || saving} />
             <LinkButton label="다시 짜기" onPress={() => setAskReplan((v) => !v)} disabled={busy || saving} />

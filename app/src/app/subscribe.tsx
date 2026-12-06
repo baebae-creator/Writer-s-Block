@@ -115,7 +115,6 @@ export default function Subscribe() {
   }
 
   const proPrice = pick === 'yearly' ? (plans.find((p) => p.id === 'yearly')?.price ?? '₩30,000') : (plans.find((p) => p.id === 'monthly')?.price ?? '₩3,000');
-  const singlePrice = single.price.replace(/^₩/, '') || BOOK_EXPORT_PRICE;
   const buyLabel =
     pick === 'single'
       ? paymentsReady() && singleReady
@@ -144,7 +143,7 @@ export default function Subscribe() {
         <PickCard
           on={pick === 'single'}
           label="이 책만"
-          price={singlePrice}
+          price={BOOK_EXPORT_PRICE}
           note="1권 · 정식 패키지"
           onPress={() => setPick('single')}
         />
@@ -252,7 +251,9 @@ function PickCard({
           </Text>
         ) : null}
       </View>
-      <Text style={{ fontFamily: fonts.serif, fontSize: 18, color: on ? colors.accent : colors.ink, marginTop: 4 }}>{price}</Text>
+      <Text style={{ fontFamily: fonts.serif, fontSize: 16, color: on ? colors.accent : colors.ink, marginTop: 4 }} numberOfLines={1} adjustsFontSizeToFit>
+        {price}
+      </Text>
       <Text style={{ fontFamily: fonts.sans, fontSize: 11, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
         {note}
       </Text>
@@ -268,7 +269,9 @@ function PriceChip({ on, label, onPress }: { on: boolean; label: string; onPress
       onPress={onPress}
       style={{
         flex: 1,
-        height: 36,
+        minHeight: 36,
+        paddingVertical: space.sm,
+        paddingHorizontal: space.sm,
         borderRadius: radius.pill,
         borderWidth: 1,
         borderColor: on ? colors.accent : colors.line,
@@ -277,7 +280,9 @@ function PriceChip({ on, label, onPress }: { on: boolean; label: string; onPress
         justifyContent: 'center',
       }}
     >
-      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: on ? colors.accent : colors.muted }}>{label}</Text>
+      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, lineHeight: 16, textAlign: 'center', color: on ? colors.accent : colors.muted }}>
+        {label}
+      </Text>
     </Pressable>
   );
 }

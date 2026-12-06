@@ -198,7 +198,9 @@ export default function Reader() {
           />
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: space.xs }}>
             <Text style={[type.small]}>{contentDraft.trim().length}자</Text>
-            <Text style={[type.small]}>고친 내용은 저장하면 바로 반영됩니다</Text>
+            <Text style={[type.small, { flexShrink: 1, marginLeft: space.sm, textAlign: 'right' }]} numberOfLines={2}>
+              고친 내용은 저장하면 바로 반영됩니다
+            </Text>
           </View>
           <ErrorText message={editError} />
         </View>

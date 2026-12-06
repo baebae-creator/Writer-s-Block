@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { BookCover } from '../../components/BookCover';
 import { ReportButton } from '../../components/ReportButton';
-import { Button, Card, Chip, ErrorText, Field, Loading, Screen } from '../../components/ui';
+import { Button, Card, ErrorText, Field, Loading, Screen } from '../../components/ui';
 import { canReadAll, unlockWithFreePass, useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import type { CoverStyle } from '../../lib/genreData';
@@ -177,10 +177,21 @@ export default function LibraryBook() {
 
       <Text style={[type.heading, { marginTop: space.xl, marginBottom: space.sm }]}>리뷰</Text>
       <Card>
-        <View style={{ flexDirection: 'row', marginBottom: space.sm }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', marginBottom: space.sm }}>
           {[1, 2, 3, 4, 5].map((n) => (
-            <Chip key={n} label={'★'.repeat(n)} selected={rating === n} onPress={() => setRating(n)} />
+            <Pressable
+              key={n}
+              accessibilityRole="radio"
+              accessibilityLabel={`${n}점`}
+              accessibilityState={{ checked: rating === n }}
+              onPress={() => setRating(n)}
+              hitSlop={4}
+              style={{ paddingVertical: 4, paddingRight: 4 }}
+            >
+              <Text style={{ fontSize: 26, color: n <= rating ? colors.accent : colors.line }}>★</Text>
+            </Pressable>
           ))}
+          <Text style={[type.small, { marginLeft: space.xs }]}>{rating}점</Text>
         </View>
         <Field value={comment} onChangeText={setComment} placeholder="한 줄 감상 (300자 이내)" maxLength={300} multiline />
         <Button variant="secondary" label="리뷰 남기기" onPress={saveReview} />
