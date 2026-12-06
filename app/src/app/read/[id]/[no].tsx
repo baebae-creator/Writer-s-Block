@@ -4,6 +4,7 @@ import { Pressable, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../../components/ContinueSheet';
 import { Button, ErrorText, Loading, Screen } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
+import { blocksOf } from '../../../lib/manuscript';
 import { supabase } from '../../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../../lib/theme';
 
@@ -18,6 +19,7 @@ export default function Reader() {
   const [book, setBook] = useState<{ title: string; author_id: string; subtitle: string | null; genre: string } | null>(null);
   const [nextNo, setNextNo] = useState<number | null>(null);
   const [writtenCount, setWrittenCount] = useState(0);
+  const [order, setOrder] = useState<number[]>([]);
   const [showContinue, setShowContinue] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
@@ -47,6 +49,7 @@ export default function Reader() {
           genre: (b.genre ?? 'essay') as string,
         });
         setWrittenCount(toc.length);
+        setOrder(toc);
       }
       if (e) return setError(e.message);
       if (!data) {
@@ -83,7 +86,11 @@ export default function Reader() {
   // 합본(여러 소스를 묶은 책)인지: 표지 디자인을 권하는 시점이 다릅니다.
   const compiled = !!book?.subtitle && book.subtitle.includes('합본');
   const body = { fontFamily: fonts.serifRegular, fontSize: 17, lineHeight: 31, color: colors.ink };
-  const blocks = ch.content.split(/\n{2,}|\n(?=## |> |\*\*\*)/);
+  // 문단·소제목·인용·장면 전환을 한 가지 규칙으로 나쉀다(합본·PDF·EPUB과 같은 규칙).
+  const blocks = blocksOf(ch.content, book?.genre);
+  const unit = book?.genre === 'lyrics' ? '파트' : book?.genre === 'poetry' ? '편' : '장';
+  // 실제 번호(no)에 빈 번호가 있어도 '몇 번째'인지 1부터 센다.
+  const shownNo = order.length && order.includes(ch.no) ? order.indexOf(ch.no) + 1 : ch.no;
 
   const startEdit = () => {
     setTitleDraft(ch.title);
@@ -124,7 +131,7 @@ export default function Reader() {
 
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: book?.title ? space.xs : space.lg }}>
         <Text style={type.small}>
-          {ch.title === '목차' ? '목차' : /^제\d+부\s*·/.test(ch.title) ? '' : `${ch.no}장`}
+          {ch.title === '목차' ? '목차' : /^제\d+부\s*·/.test(ch.title) ? '' : `${shownNo}${unit}`}
         </Text>
         {mine && !editing ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -234,30 +241,29 @@ export default function Reader() {
       ) : (
         <>
           <Text style={[type.title, { marginBottom: space.xl }]}>{ch.title}</Text>
-          {blocks.map((raw, i) => {
-            const b = raw.trim();
-            if (!b) return null;
-            if (b === '***' || b === '---')
+          {blocks.map((block, i) => {
+            if (block.kind === 'pagebreak') return null;
+            if (block.kind === 'break')
               return (
                 <Text key={i} style={[type.small, { textAlign: 'center', marginVertical: space.lg }]}>
                   * * *
                 </Text>
               );
-            if (b.startsWith('## ') || b.startsWith('### '))
+            if (block.kind === 'h2' || block.kind === 'h3')
               return (
                 <Text key={i} style={[type.heading, { marginTop: space.lg, marginBottom: space.sm }]}>
-                  {b.replace(/^#+\s/, '')}
+                  {block.text}
                 </Text>
               );
-            if (b.startsWith('> '))
+            if (block.kind === 'quote')
               return (
                 <View key={i} style={{ borderLeftWidth: 2, borderLeftColor: colors.accent, paddingLeft: space.md, marginBottom: space.lg }}>
-                  <Text style={[body, { color: colors.muted }]}>{b.replace(/^>\s?/gm, '')}</Text>
+                  <Text style={[body, { color: colors.muted }]}>{block.text}</Text>
                 </View>
               );
             return (
               <Text key={i} style={[body, { marginBottom: space.lg }]}>
-                {b}
+                {block.text}
               </Text>
             );
           })}

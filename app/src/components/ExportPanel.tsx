@@ -8,7 +8,8 @@ import { Button, Card, ErrorText } from './ui';
 const LABEL = { pdf: 'PDF (전자책)', epub: 'EPUB (전자책 서점용)', cover: '표지 이미지 (PNG)' } as const;
 
 // 책 파일 받기: 출판 MCP 엔진으로 표지·PDF·EPUB을 만든다. 링크는 1시간 동안 유효하다.
-export function ExportPanel({ bookId }: { bookId: string }) {
+// 만든 결과는 바깥(투고 화면)에도 알려 준다 — 투고 메일 본문에 PDF 링크를 넣기 위해서다.
+export function ExportPanel({ bookId, onExported }: { bookId: string; onExported?: (res: ExportResult) => void }) {
   const [res, setRes] = useState<ExportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +18,9 @@ export function ExportPanel({ bookId }: { bookId: string }) {
     setBusy(true);
     setError(null);
     try {
-      setRes(await exportBook(bookId));
+      const result = await exportBook(bookId);
+      setRes(result);
+      onExported?.(result);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -204,9 +204,11 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
     if sample_chapters:
         chapters = chapters[:sample_chapters]
     unit = {"poetry": "부", "screenplay": "화"}.get(genre, "장")
-    for idx, (no, ch) in enumerate(chapters):
+    for idx, (_no, ch) in enumerate(chapters):
         if idx > 0:
             story.append(PageBreak())
+        # 장 번호는 원고에 건너뛴 번호가 있어도 1, 2, 3…으로 다시 매긴다(간격이 들쭉날쭉해지지 않게).
+        no = idx + 1
         title = ch.get("title") or f"{no}{unit}"
         story.append(Paragraph(f"{no}{unit}" if genre not in ("children",) else "&nbsp;", S["chapno"]))
         story.append(ChapterTitle(_inline(title), S["chapter"], title, 0))
@@ -243,42 +245,40 @@ def _screenplay_flowables(content: str, S: dict) -> list:
 
 
 def _content_flowables(content: str, genre: str, S: dict) -> list:
+    from . import manuscript
+
     if genre == "screenplay":
         return _screenplay_flowables(content, S)
     out: list = []
-    lines = content.replace("\r\n", "\n").split("\n")
     poem_mode = genre == "poetry"
     kids = genre == "children"
-    first_poem = True
-    for raw in lines:
-        line = raw.rstrip()
-        s = line.strip()
-        if not s:
-            if poem_mode or kids:
-                out.append(Spacer(1, S["poem"].leading * 0.6))
-            continue
-        if s in ("---",):
+    first_para = True
+    for kind, text in manuscript.blocks(content, genre):
+        if kind == "pagebreak":
             out.append(PageBreak())
             continue
-        if s in ("***", "* * *", "＊＊＊"):
+        if kind == "break":
             out.append(Paragraph("*&nbsp;&nbsp;&nbsp;*&nbsp;&nbsp;&nbsp;*", S["break"]))
             continue
-        if s.startswith("### "):
+        if kind == "h3":
             if poem_mode:
-                if not first_poem:
+                if not first_para:
                     out.append(PageBreak())
-                first_poem = False
-                t = s[4:].strip()
-                out.append(ChapterTitle(_inline(t), S["poemtitle"], t, 1))
+                first_para = False
+                out.append(ChapterTitle(_inline(text), S["poemtitle"], text, 1))
             else:
-                out.append(Paragraph(_inline(s[4:]), S["h2"]))
+                out.append(Paragraph(_inline(text), S["h2"]))
             continue
-        if s.startswith("## "):
-            out.append(Paragraph(_inline(s[3:]), S["h2"]))
+        if kind == "h2":
+            out.append(Paragraph(_inline(text), S["h2"]))
             continue
-        if s.startswith(">"):
-            out.append(Paragraph(_inline(s.lstrip("> ").strip()), S["quote"]))
+        if kind == "quote":
+            out.append(Paragraph(_inline(text).replace("\n", "<br/>"), S["quote"]))
             continue
         style = S["poem"] if poem_mode else S["kids"] if kids else S["body"]
-        out.append(Paragraph(_inline(s), style))
+        if (poem_mode or kids) and out and not first_para:
+            # 연 사이는 한 줄만 띄운다(문단마다 같은 간격).
+            out.append(Spacer(1, style.leading * 0.6))
+        first_para = False
+        out.append(Paragraph(_inline(text).replace("\n", "<br/>"), style))
     return out

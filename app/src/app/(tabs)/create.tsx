@@ -3,16 +3,17 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
 import ContinueSheet from '../../components/ContinueSheet';
 import { ErrorText, Screen } from '../../components/ui';
-import { writeNewBook, type WriteProgress } from '../../lib/ai';
+import { planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
 import { countObject, countPhrase, lengthGroups, lengthSummary, type LengthKey } from '../../lib/lengths';
 import { GENRES, type GenreKey } from '../../lib/genres';
+import { composeStylePrompt, stylePresetsFor } from '../../lib/stylePresets';
 import { supabase } from '../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../lib/theme';
 
-// 수노처럼 한 화면에서 끝난다. 다만 순서가 중요하다:
-// 1) 작품 종류(장르) → 2) 분량 → 3) 스타일 → 4) 내용 → 버튼.
-// 분량과 스타일을 먼저 정하면, 내용을 넣는 순간 이미 '어떤 작품'이 될지 정해져 있다.
+// 순서가 중요하다:
+// 1) 작품 종류(장르) → 2) 문체 조합(칩) + 스타일 프롬프트 → 3) 분량 → 4) 내 글 → 생성.
+// 문체를 먼저 정하고 나서 내 글을 넣어야, 글을 넣는 순간 이미 '어떤 작품'이 될지 정해져 있다.
 // 8개 장르를 4열 × 2줄로 딱 맞춘다. 모든 단추의 폭·높이가 같아야 지저분해 보이지 않는다.
 const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'novel', 'poetry', 'practical', 'travel', 'philosophy', 'lyrics'];
 const GENRE_COLUMNS = 4;
@@ -91,6 +92,9 @@ export default function Create() {
   const [groupKey, setGroupKey] = useState<LengthKey>('mid');
   const [count, setCount] = useState(4);
   const [styleText, setStyleText] = useState('');
+  const [picks, setPicks] = useState<string[]>([]);
+  const [planFirst, setPlanFirst] = useState(true);
+  const [busyKind, setBusyKind] = useState<'write' | 'toc'>('write');
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState(0);
@@ -110,6 +114,18 @@ export default function Create() {
   const countPhraseText = countPhrase(genre, count);
   const countObjectText = countObject(genre, count);
   const sampleList = lyrics ? [SAMPLES[3], ...SAMPLES.slice(0, 2)] : poetry ? [SAMPLES[4], ...SAMPLES.slice(0, 2)] : SAMPLES;
+  const presets = useMemo(() => stylePresetsFor(genre), [genre]);
+  const pickedTexts = useMemo(
+    () => picks.map((key) => presets.find((p) => p.key === key)?.text ?? '').filter(Boolean),
+    [picks, presets],
+  );
+  const stylePrompt = composeStylePrompt(pickedTexts, styleText);
+  // 긴 글(4장 이상)은 목차부터 짜고 1장씩 쓰는 것이 기본이다. 1~2장은 그냥 한 번에 쓴다.
+  const longEnough = count >= 4;
+  const willPlanToc = longEnough && planFirst;
+
+  const togglePick = (key: string) =>
+    setPicks((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
 
   const steps = useMemo(
     () => ['문장을 읽고 있어요', '장면을 고르고 있어요', '제목과 표지를 만들고 있어요', `${countObjectText} 다듬고 있어요`],
@@ -125,6 +141,8 @@ export default function Create() {
   // 가사는 '길게(20파트)'가 없다. 장르를 바꿔 지금 고른 묶음이 사라지면 중간으로 옮긴다.
   useEffect(() => {
     const available = lengthGroups(genre);
+    // 장르를 바꾸면 문체 칩 목록이 달라진다. 다른 장르의 칩은 지운다.
+    setPicks((prev) => prev.filter((key) => stylePresetsFor(genre).some((p) => p.key === key)));
     if (!available.some((g) => g.key === groupKey)) {
       setGroupKey('mid');
       setCount(4);
@@ -188,6 +206,7 @@ export default function Create() {
     setError(null);
     setBusy(true);
     setStep(0);
+    setBusyKind(willPlanToc ? 'toc' : 'write');
     setProgress({ written: 0, total: count, writing: [1, Math.min(count, 4)] });
 
     try {
@@ -207,11 +226,34 @@ export default function Create() {
         .single();
       if (bookError || !book) throw new Error(bookError?.message ?? '작품을 열지 못했어요.');
 
+      // 목차 먼저: 본문을 한꺼번에 쓰지 않고, 제목·줄거리만 받아 목차 화면으로 넘긴다.
+      // 거기서 고치고, 순서를 바꾸고, '1장씩' 쓰면 된다.
+      if (willPlanToc) {
+        const plan = await planToc(book.id, raw, genre, {
+          chapterCount: count,
+          stylePrompt,
+        }).catch(() => null);
+        setBusy(false);
+        setPicks([]);
+        setStyleText('');
+        if (plan && plan.chapters.length) {
+          router.replace({ pathname: '/book/[id]/toc', params: { id: book.id } });
+        } else {
+          // 목차를 받지 못해도 책은 열려 있다. 목차 화면에서 직접 짜거나 AI에게 다시 맡긴다.
+          Alert.alert(
+            '목차를 짜지 못했어요',
+            '작품은 열어 두었어요. 목차 화면에서 다시 짜거나 직접 적을 수 있어요.',
+          );
+          router.replace({ pathname: '/book/[id]/toc', params: { id: book.id } });
+        }
+        return;
+      }
+
       let result = null as Awaited<ReturnType<typeof writeNewBook>> | null;
       try {
         result = await writeNewBook(book.id, raw, genre, {
           count,
-          stylePrompt: styleText,
+          stylePrompt,
           onProgress: setProgress,
         });
       } catch {
@@ -239,6 +281,7 @@ export default function Create() {
       }
 
       setStyleText('');
+      setPicks([]);
       router.replace({ pathname: '/read/[id]/[no]', params: { id: book.id, no: '1' } });
     } catch (e) {
       setBusy(false);
@@ -291,10 +334,16 @@ export default function Create() {
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingBottom: space.xxl }}>
           <ActivityIndicator color={colors.accent} size="large" />
           <Text style={[type.title, { marginTop: space.xl, textAlign: 'center' }]}>
-            {lyrics ? '가사를 쓰고 있어요…' : '작품을 엮고 있어요…'}
+            {busyKind === 'toc'
+              ? '목차를 짜고 있어요…'
+              : lyrics
+                ? '가사를 쓰고 있어요…'
+                : '작품을 엮고 있어요…'}
           </Text>
           <Text style={[type.small, { marginTop: space.xs, marginBottom: space.lg, textAlign: 'center' }]}>
-            {count}{unit} 가운데 {done}{unit}을 썼어요 · {group.label} 분량, {GENRES.find((g) => g.key === genre)?.name ?? ''}.
+            {busyKind === 'toc'
+              ? `${GENRES.find((g) => g.key === genre)?.name ?? ''} ${count}${unit} · 제목과 장별 줄거리만 먼저 잡습니다. 본문은 목차를 고친 뒤 1장씩 씁니다.`
+              : `${count}${unit} 가운데 ${done}${unit}을 썼어요 · ${group.label} 분량, ${GENRES.find((g) => g.key === genre)?.name ?? ''}.`}
           </Text>
           <View style={{ alignSelf: 'stretch', marginBottom: space.lg }}>
             <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.line, overflow: 'hidden' }}>
@@ -327,7 +376,7 @@ export default function Create() {
         <View style={{ height: 1, backgroundColor: colors.line, marginTop: space.md, marginBottom: space.sm }} />
         <Text style={[type.small]}>
           {mode === 'new'
-            ? '종류와 분량을 정하고, 스타일과 내용을 적으면 버튼 한 번에 한 편이 나옵니다.'
+            ? '종류와 문체를 먼저 정하고, 분량과 내 글을 적으면 됩니다. 긴 글은 목차부터 짜고 1장씩 씁니다.'
             : '이미 쓴 작품의 말투·시점·흐름을 그대로 이어서 새 장을 붙입니다.'}
         </Text>
       </View>
@@ -456,8 +505,76 @@ export default function Create() {
           </View>
           <Text style={[type.small, { marginTop: space.sm, marginBottom: space.md }]}>{genreHint}</Text>
 
-          {/* 2) 분량 — 짧게(1~2) / 중간(4~5) / 길게(20) */}
-          <StepLabel no="02" title="분량" hint="짧게는 가볍게, 길게는 한 권" />
+          {/* 2) 문체 조합 — 칩을 겹쳐 고르고, 아래 칸에 직접 지시를 더한다(글이 아니라 문체가 먼저다) */}
+          <StepLabel no="02" title="문체 조합" hint="여러 개를 눌러 겹칠 수 있어요" />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.sm }}>
+            {presets.map((p) => {
+              const on = picks.includes(p.key);
+              return (
+                <Pressable
+                  key={p.key}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: on }}
+                  onPress={() => togglePick(p.key)}
+                  style={{
+                    paddingHorizontal: space.md,
+                    paddingVertical: space.sm,
+                    borderRadius: radius.pill,
+                    borderWidth: 1,
+                    borderColor: on ? colors.accent : colors.line,
+                    backgroundColor: on ? colors.accent : colors.white,
+                    marginRight: space.sm,
+                    marginBottom: space.sm,
+                  }}
+                >
+                  <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: on ? colors.white : colors.ink }}>
+                    {on ? '✓ ' : ''}{p.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View
+            style={{
+              backgroundColor: colors.white,
+              borderWidth: 1,
+              borderColor: colors.line,
+              borderRadius: radius.md,
+              paddingHorizontal: space.md,
+              paddingVertical: space.xs,
+              marginBottom: space.xs,
+            }}
+          >
+            <TextInput
+              value={styleText}
+              onChangeText={setStyleText}
+              placeholder={
+                lyrics
+                  ? '직접 지시를 더하세요 — 예) 2절은 더 차갑게, 후렴은 한 줄로 반복'
+                  : poetry
+                    ? '직접 지시를 더하세요 — 예) 3연은 한 행만, 마지막은 질문으로'
+                    : '직접 지시를 더하세요 — 예) 문단은 3개, 마지막 문장은 짧게'
+              }
+              placeholderTextColor={colors.muted}
+              maxLength={200}
+              // 안드로이드에서 글자의 아래쪽이 잘리지 않도록 높이와 위아래 여백을 넉넉히 준다.
+              style={{
+                minHeight: 54,
+                paddingVertical: 14,
+                fontFamily: fonts.sans,
+                fontSize: 14,
+                lineHeight: 20,
+                color: colors.ink,
+                textAlignVertical: 'center',
+              }}
+            />
+          </View>
+          <Text style={[type.small, { marginBottom: space.md }]} numberOfLines={2}>
+            {stylePrompt ? `이 문체로 씁니다 · ${stylePrompt}` : '비워 두면 장르에 맞춰 알아서 맞춥니다.'}
+          </Text>
+
+          {/* 3) 분량 — 짧게(1~2) / 중간(4~5) / 길게(20) */}
+          <StepLabel no="03" title="분량" hint="짧게는 가볍게, 길게는 한 권" />
           <View style={{ flexDirection: 'row', gap: space.sm, marginBottom: space.sm }}>
             {groups.map((g) => {
               const on = g.key === groupKey;
@@ -522,52 +639,60 @@ export default function Create() {
               })}
             </View>
           ) : (
-            <View style={{ marginBottom: space.md }} />
+            <View style={{ marginBottom: space.sm }} />
           )}
 
-          {/* 3) 스타일 */}
-          <StepLabel no="03" title="스타일" hint="선택 · 비워 두면 알아서 맞춥니다" />
-          <View
-            style={{
-              backgroundColor: colors.white,
-              borderWidth: 1,
-              borderColor: colors.line,
-              borderRadius: radius.md,
-              paddingHorizontal: space.md,
-              paddingVertical: space.xs,
-              marginBottom: space.md,
-            }}
-          >
-            <TextInput
-              value={styleText}
-              onChangeText={setStyleText}
-              placeholder={
-                lyrics
-                  ? '예) 타이트한 붐뱁 라임, 중독성 있는 후렴, 새벽 감성'
-                  : poetry
-                    ? '예) 여백 많은 짧은 시, 일상의 말로, 이미지 중심으로'
-                    : '예) 담담한 수필 톤, 여백이 느껴지게, 짧은 문장으로'
-              }
-              placeholderTextColor={colors.muted}
-              maxLength={200}
-              // 안드로이드에서 글자의 아래쪽이 잘리지 않도록 높이와 위아래 여백을 넉넉히 준다.
+          {/* 목차 먼저: 4장 이상이면 AI가 목차만 짜고, 고친 뒤 1장씩 쓴다. */}
+          {longEnough ? (
+            <Pressable
+              accessibilityRole="switch"
+              accessibilityState={{ checked: planFirst }}
+              onPress={() => setPlanFirst((v) => !v)}
               style={{
-                minHeight: 54,
-                paddingVertical: 14,
-                fontFamily: fonts.sans,
-                fontSize: 14,
-                lineHeight: 20,
-                color: colors.ink,
-                textAlignVertical: 'center',
+                flexDirection: 'row',
+                alignItems: 'center',
+                backgroundColor: planFirst ? colors.tint : colors.white,
+                borderWidth: 1,
+                borderColor: planFirst ? colors.accent : colors.line,
+                borderRadius: radius.md,
+                paddingHorizontal: space.md,
+                paddingVertical: space.md,
+                marginBottom: space.md,
               }}
-            />
-          </View>
+            >
+              <View
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: planFirst ? colors.accent : colors.line,
+                  backgroundColor: planFirst ? colors.accent : colors.white,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  marginRight: space.md,
+                }}
+              >
+                <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.white }}>{planFirst ? '✓' : ''}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[type.label, { fontFamily: fonts.sansBold, color: planFirst ? colors.accent : colors.ink }]}>
+                  목차 먼저 짜기
+                </Text>
+                <Text style={[type.small, { marginTop: 2 }]}>
+                  {planFirst
+                    ? 'AI가 장 제목·줄거리만 먼저 짭니다. 고친 뒤 1장씩 씁니다.'
+                    : '끄면 목차 없이 고른 장수를 한 번에 씁니다.'}
+                </Text>
+              </View>
+            </Pressable>
+          ) : null}
 
           {/* 4) 내용 */}
           <StepLabel
             no="04"
-            title="내용"
-            hint={lyrics ? '가사로 만들 장면·후렴 한 줄' : poetry ? '시로 만들 장면·이미지 한 줄' : '내 경험 6문장 또는 프롬프트 한 줄'}
+            title={lyrics ? '가사로 만들 장면' : poetry ? '시로 만들 장면' : '내 글 · 경험'}
+            hint={lyrics ? '후렴 한 줄' : poetry ? '이미지 한 줄' : '내 경험 6문장 또는 프롬프트 한 줄'}
           />
           <View
             style={{
@@ -643,11 +768,15 @@ export default function Create() {
               marginTop: space.xs,
             })}
           >
-            <Text style={{ fontFamily: fonts.sansBold, fontSize: 17, color: colors.white }}>✨ 바로 작품 만들기</Text>
+            <Text style={{ fontFamily: fonts.sansBold, fontSize: 17, color: colors.white }}>
+              {willPlanToc ? `🧭 ${count}${unit} 목차 먼저 짜기` : '✨ 바로 작품 만들기'}
+            </Text>
           </Pressable>
 
           <Text style={[type.small, { textAlign: 'center', marginTop: space.sm }]}>
             {GENRES.find((g) => g.key === genre)?.name ?? ''} · {lengthSummary(genre, count)} · {group.label}
+            {willPlanToc ? ' · 목차 먼저' : ''}
+            {picks.length ? ` · 문체 ${picks.length}개 조합` : ''}
           </Text>
 
           {!lyrics ? (

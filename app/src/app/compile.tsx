@@ -4,6 +4,7 @@ import { Pressable, Text, TextInput, View } from 'react-native';
 import { Button, Card, ErrorText, Loading, Screen } from '../components/ui';
 import { useAuth } from '../lib/auth';
 import { genreName } from '../lib/genres';
+import { normalizeManuscript } from '../lib/manuscript';
 import { supabase } from '../lib/supabase';
 import { colors, fonts, radius, space, type } from '../lib/theme';
 
@@ -101,7 +102,10 @@ export default function Compile() {
     (id: string) => (byBook.get(id) ?? []).reduce((sum, c) => sum + (c.content ?? '').length, 0),
     [byBook],
   );
-  const countOf = useCallback((id: string) => (byBook.get(id) ?? []).length, [byBook]);
+  const writtenOf = useCallback(
+    (id: string) => (byBook.get(id) ?? []).filter((c) => (c.content ?? '').trim()).length,
+    [byBook],
+  );
 
   // 담은 순서(부 → 작품)를 한 줄로 편다.
   const pickedIds = useMemo(() => parts.flatMap((p) => p.pieces), [parts]);
@@ -188,13 +192,13 @@ export default function Compile() {
       part.pieces.forEach((id) => {
         const w = workById.get(id);
         if (!w) return;
-        const n = countOf(id);
+        const n = writtenOf(id);
         rows.push({ key: `w-${id}`, no, label: w.title, part: false, note: n ? `${n}장` : '비어 있음' });
         no += Math.max(1, n);
       });
     });
     return { rows, total: no };
-  }, [activeParts, workById, countOf]);
+  }, [activeParts, workById, writtenOf]);
 
   const compile = async () => {
     if (!session || busy || !picked.length || !activeParts.length) return;
@@ -261,13 +265,14 @@ export default function Compile() {
         part.pieces.forEach((id) => {
           const w = workById.get(id);
           if (!w) return;
-          const list = rowsByBook.get(id) ?? [];
+          const list = (rowsByBook.get(id) ?? []).filter((c) => (c.content ?? '').trim());
           tocLines.push(`   ${no}장. ${w.title}`);
           list.forEach((c) => {
             planned.push({
               title: c.title,
               summary: c.summary,
-              content: c.content,
+              // 문단 간격을 한 가지 규칙으로 맞춘다(읽기 화면·PDF·EPUB과 같은 규칙).
+              content: normalizeManuscript(c.content, w.genre),
               source: c.source ?? 'author',
               author_text: c.author_text ?? '',
               from: c,
@@ -500,7 +505,7 @@ export default function Compile() {
                         </Text>
                         <Text style={[type.small, { marginTop: 2 }]}>
                           {genreName(w.genre)} · {charsOf(id).toLocaleString()}자
-                          {countOf(id) ? ` · ${countOf(id)}장` : ' · 아직 빈 소스'}
+                          {writtenOf(id) ? ` · ${writtenOf(id)}장` : ' · 아직 빈 소스'}
                         </Text>
                       </View>
                       <View style={{ flexDirection: 'row', alignItems: 'center' }}>

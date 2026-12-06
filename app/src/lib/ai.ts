@@ -109,6 +109,61 @@ export const continueBook = (
     outline: options.outline,
   });
 
+// 목차만 먼저 짜기: 긴 글은 장 본문을 한꺼번에 쓰지 않고, 제목·한 줄 줄거리만 받아 함께 다듬는다.
+export type TocChapter = { no: number; title: string; summary: string };
+export type TocPlan = {
+  title: string;
+  subtitle: string;
+  logline: string;
+  chapters: TocChapter[];
+  count: number;
+  model: string;
+  saved: boolean;
+  notice?: string;
+  ai: 'on' | 'off';
+};
+
+export const planToc = (
+  bookId: string,
+  text: string,
+  genre: string,
+  options: { chapterCount: number; stylePrompt?: string; feedback?: string },
+) =>
+  call<TocPlan>({
+    mode: 'plan_toc',
+    book_id: bookId,
+    text,
+    genre,
+    chapter_count: options.chapterCount,
+    style_prompt: options.stylePrompt,
+    direction: options.feedback,
+  });
+
+// 목차에서 한 장만 쓴다. 앞 장들의 문체 지문과 마지막 장 끝부분을 그대로 이어받는다.
+export type ChapterWrite = {
+  chapter: { no: number; title: string; summary: string; content: string } | null;
+  written: number;
+  total: number;
+  next_no: number | null;
+  done: boolean;
+  model: string;
+  ai: 'on' | 'off';
+  notice?: string;
+};
+
+export const writeChapter = (
+  bookId: string,
+  chapterNo: number,
+  options: { stylePrompt?: string; direction?: string } = {},
+) =>
+  call<ChapterWrite>({
+    mode: 'write_chapter',
+    book_id: bookId,
+    chapter_no: chapterNo,
+    style_prompt: options.stylePrompt,
+    direction: options.direction,
+  });
+
 export type WriteProgress = { written: number; total: number; writing?: [number, number]; title?: string };
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

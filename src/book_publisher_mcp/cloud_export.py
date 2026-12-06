@@ -80,9 +80,17 @@ def load_book(jwt: str, book_id: str) -> dict:
 
 
 def to_project(book: dict) -> dict:
-    """앱의 책 데이터를 출판 MCP 엔진이 읽는 프로젝트 형식으로 바꾼다."""
+    """앱의 책 데이터를 출판 MCP 엔진이 읽는 프로젝트 형식으로 바꾼다.
+
+    장 번호는 여기서 1, 2, 3…으로 다시 매긴다. 앱에서 장을 지우거나 어떤 장을 쓰지 못해
+    번호가 건너뛰어도(예: 15, 16, 18장) 책에는 빈 번호 없이 차례대로 들어간다.
+    """
     prof = book.get("profiles") or {}
-    written = [c for c in book["chapters"] if (c.get("content") or "").strip()]
+    written = sorted(
+        [c for c in book["chapters"] if (c.get("content") or "").strip()],
+        key=lambda c: c.get("no") or 0,
+    )
+    chapters = {str(i): {"title": c["title"], "content": c["content"]} for i, c in enumerate(written, start=1)}
     return {
         "id": book["id"],
         "genre": book["genre"],
@@ -94,7 +102,7 @@ def to_project(book: dict) -> dict:
             "publisher": "경험서재",
             "core_message": book.get("logline") or "",
         },
-        "chapters": {str(c["no"]): {"title": c["title"], "content": c["content"]} for c in written},
+        "chapters": chapters,
         "outputs": {},
     }
 

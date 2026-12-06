@@ -71,30 +71,26 @@ def _screenplay_html(content: str) -> str:
 
 
 def _content_html(content: str, genre: str) -> str:
+    from . import manuscript
+
     if genre == "screenplay":
         return _screenplay_html(content)
     out = []
     poem = genre == "poetry"
     kids = genre == "children"
-    for raw in content.replace("\r\n", "\n").split("\n"):
-        s = raw.strip()
-        if not s:
-            if poem or kids:
-                out.append('<p class="poem">&#160;</p>')
-            continue
-        if s == "---":
+    for kind, text in manuscript.blocks(content, genre):
+        body = _x(text).replace("\n", "<br/>")
+        if kind == "pagebreak":
             out.append('<p class="break">&#160;</p>')
-        elif s in ("***", "* * *"):
+        elif kind == "break":
             out.append('<p class="break">*   *   *</p>')
-        elif s.startswith("### "):
-            out.append(f"<h2>{_x(s[4:])}</h2>")
-        elif s.startswith("## "):
-            out.append(f"<h2>{_x(s[3:])}</h2>")
-        elif s.startswith(">"):
-            out.append(f"<blockquote>{_x(s.lstrip('> '))}</blockquote>")
+        elif kind in ("h2", "h3"):
+            out.append(f"<h2>{body}</h2>")
+        elif kind == "quote":
+            out.append(f"<blockquote>{body}</blockquote>")
         else:
             cls = ' class="poem"' if poem else ' class="kids"' if kids else ""
-            out.append(f"<p{cls}>{_x(s)}</p>")
+            out.append(f"<p{cls}>{body}</p>")
     return "\n".join(out)
 
 
@@ -141,7 +137,8 @@ def build_epub(proj: dict, out_path: Path, cover_png: str | None) -> dict:
         files.append(("titlepage", "title.xhtml", "application/xhtml+xml"))
         spine.append("titlepage")
 
-        for no, ch in chapters:
+        for idx, (_no, ch) in enumerate(chapters, start=1):
+            no = idx
             t = ch.get("title") or f"{no}{unit}"
             href = f"ch{no:02d}.xhtml"
             body = f'<p class="chapno">{no}{unit}</p><h1>{escape(t)}</h1>\n' + _content_html(ch.get("content", ""), genre)

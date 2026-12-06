@@ -81,8 +81,8 @@ export default function BookHome() {
     {
       name: '목차',
       done: chapters.length > 0,
-      detail: chapters.length ? `${chapters.length}장` : '아직 없음',
-      path: '/book/[id]/outline',
+      detail: chapters.length ? `${written}/${chapters.length}장 씀 · 눌러서 목차 고치기` : '아직 없음 · AI와 함께 짜기',
+      path: '/book/[id]/toc',
     },
   ];
 
@@ -124,7 +124,7 @@ export default function BookHome() {
           ? `${written}/${chapters.length}장 · ${totalChars.toLocaleString()}자 · 저자가 쓴 문장 ${Math.round(authorShare * 100)}%`
           : '목차를 저장하면 장별로 쓸 수 있습니다.'}
       </Text>
-      {chapters.map((c) => (
+      {chapters.map((c, i) => (
         <Pressable
           key={c.no}
           accessibilityRole="button"
@@ -132,15 +132,15 @@ export default function BookHome() {
         >
           <Card>
             <Text style={type.label}>
-              {c.no}장 · {c.title}
+              {i + 1}{book.genre === 'lyrics' ? '파트' : book.genre === 'poetry' ? '편' : '장'} · {c.title}
             </Text>
             <Text style={type.small}>
-              {c.content.trim() ? `${len(c.content).toLocaleString()}자` : '아직 쓰지 않음'}
+              {c.content.trim() ? `${len(c.content).toLocaleString()}자` : '아직 쓰지 않음 · 목차에서 1장씩 쓸 수 있어요'}
             </Text>
           </Card>
         </Pressable>
       ))}
-      {!chapters.length ? <Button label="목차 짜기" onPress={() => go('/book/[id]/outline')} /> : null}
+      {!chapters.length ? <Button label="AI와 목차 짜기" onPress={() => go('/book/[id]/toc')} /> : null}
 
       <Text style={[type.heading, { marginTop: space.lg, marginBottom: space.sm }]}>마무리</Text>
       <Button
