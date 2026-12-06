@@ -47,6 +47,11 @@ export function ExportPanel({ bookId }: { bookId: string }) {
           <Text style={type.small}>링크는 1시간 동안 열립니다. 글을 고쳤다면 다시 만들어 주세요.</Text>
         </View>
       ) : null}
+      {busy ? (
+        <Text style={[type.small, { marginBottom: space.sm }]}>
+          표지·PDF·EPUB을 만들고 있습니다. 서버가 절전 상태였다면 30~50초 정도 걸릴 수 있습니다.
+        </Text>
+      ) : null}
       <ErrorText message={error} />
       <Button label={res ? '다시 만들기' : 'PDF · EPUB 만들기'} onPress={run} loading={busy} style={{ marginTop: space.sm }} />
     </Card>

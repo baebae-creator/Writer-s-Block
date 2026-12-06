@@ -1,10 +1,12 @@
-// 한 방에 책 한 권(제목·부제·표지·4장)을 만드는 규칙 기반 작가.
+// 한 방에 책 한 권(제목·부제·표지·1~20장)을 만드는 작가 + 이어 쓰기 지시문.
 //
-// 두 갈래로 쓴다.
+// 세 갈래로 쓴다.
 // 1) aiPlanSystem·aiChapterSystem: AI(Claude 또는 Gemini)가 쓸 때 보내는 지시문.
-//    설계도(제목·부제·네 장 제목)를 먼저 받고, 장마다 따로 450~700자를 쓴다.
-// 2) composeDraft(): 키가 없거나 AI가 실패했을 때 쓰는 규칙 기반 편집. 저자가 적은 문장을 그대로 살리고
-//    장르별 뼈대 문장 사이에 놓아 네 장을 엮는다. 저자 문장 밖의 사건·인물·숫자를 지어내지 않는다.
+//    설계도(제목·부제·장 제목)를 먼저 받고, 장마다 따로 450~700자를 쓴다. 장수는 1·2·4·5·20을 그대로 따른다.
+// 2) aiContinue* / aiToneSystem: 이미 쓴 작품을 '같은 말투·같은 시점'으로 이어 쓰는 지시문.
+//    앞 장 본문에서 문체 지문을 뽑아(aiToneSystem) 장마다 그 지문과 마지막 장의 문장을 함께 보낸다.
+// 3) composeDraft(): 키가 없거나 AI가 실패했을 때 쓰는 규칙 기반 편집. 저자가 적은 문장을 그대로 살리고
+//    장르별 뼈대 문장 사이에 놓아 장을 엮는다. 저자 문장 밖의 사건·인물·숫자를 지어내지 않는다.
 //
 // 이 파일은 Deno 전용 API를 쓰지 않는다(node에서 그대로 돌려 검사할 수 있게).
 
@@ -482,7 +484,7 @@ const TEMPLATES: Record<string, Frame[]> = {
   practical: PRACTICAL, travel: TRAVEL, philosophy: PHILOSOPHY,
 };
 
-// 분량을 '길게(6장)'로 골랐을 때 네 장 뒤에 붙는 두 장. 장르마다 결이 다르다.
+// 네 장 뒤에 붙는 장들(5·6장). 장르마다 결이 다르다.
 const EXTRA: Record<string, Frame[]> = {
   essay: [
     { title: '그때 하지 못한 말', lead: ['그 자리에서 하지 못한 말이 있다. 하지 못한 말은 사라지지 않고 다른 문장으로 돌아온다.'], ask: ['그때 삼킨 말을 지금의 말로 옮겨 적으면 조금 어색해진다. 어색한 채로 적는다.'], body: ['말하지 못한 것은 대개 상대가 아니라 나를 향한 것이었다. 그 방향을 확인하고 적는다.'], close: ['이 장은 그 말을 위한 자리다. 보내지 못한 편지처럼 남겨 둔다.'] },
@@ -510,7 +512,7 @@ const EXTRA: Record<string, Frame[]> = {
   ],
 };
 
-// 장을 하나도 안 버리고 원하는 만큼(2·4·6) 엮는다. 장르 뼈대가 모자라면 EXTRA를 붙인다.
+// 장을 하나도 안 버리고 원하는 만큼(1~20) 엮는다. 장르 뼈대가 모자라면 EXTRA를 붙인다.
 const framesFor = (genre: string, count: number): Frame[] => {
   const base = TEMPLATES[genre] ?? TEMPLATES.essay;
   const extra = EXTRA[genre] ?? [];
@@ -657,7 +659,7 @@ function shortTitle(text: string): string {
 
 // ---------------------------------------------------------------- 규칙 기반 책
 export function composeDraft(text: string, genre: string, count = 4): Draft {
-  const n = count === 2 || count === 6 ? count : 4;
+  const n = Math.max(1, Math.min(20, Math.round(Number(count) || 4)));
   if (genre === 'lyrics') return composeLyricsDraft(text, n);
   if (genre === 'poetry') return composePoetryDraft(text, n);
   const g = TEMPLATES[genre] ? genre : 'essay';
@@ -705,7 +707,7 @@ export function composeDraft(text: string, genre: string, count = 4): Draft {
     title,
     subtitle: pick(SUBTITLES[g] ?? SUBTITLES.essay, seed + 5),
     logline: first
-      ? `${first.replace(/\s+/g, ' ').slice(0, 90)} — 여기서 시작한 ${n === 2 ? '두' : n === 6 ? '여섯' : '네'} 개의 장.`
+      ? `${first.replace(/\s+/g, ' ').slice(0, 90)} — 여기서 시작한 ${n}개의 장.`
       : `경험 하나에서 시작한 ${n}개의 장.`,
     chapters,
     coverStyle: COVER_STYLE[g] ?? 'minimal',
@@ -717,9 +719,25 @@ export function composeDraft(text: string, genre: string, count = 4): Draft {
 // 가사(작사). 규칙 기반으로도 '가사처럼' 나오게: 파트 이름 아래 짧은 행으로 끊고,
 // 후렴은 저자의 첫 문장을 훅으로 반복한다(라임·리듬의 정교함은 AI가 맡는다).
 const LYRIC_PARTS: Record<number, string[]> = {
+  1: ['Chorus'],
   2: ['Verse 1', 'Chorus'],
   4: ['Verse 1', 'Chorus', 'Verse 2', 'Chorus'],
   6: ['Verse 1', 'Pre-Chorus', 'Chorus', 'Verse 2', 'Bridge', 'Outro'],
+};
+
+// 위에 없는 파트 수(1·3·5·7…)는 4개를 한 주기로 만들어 낸다(가사에서는 20파트를 쓰지 않는다).
+const lyricParts = (count: number): string[] => {
+  const fixed = LYRIC_PARTS[count];
+  if (fixed) return fixed;
+  const out: string[] = [];
+  let verse = 1;
+  for (let i = 0; i < Math.max(1, count); i++) {
+    const step = i % 4;
+    if (step === 1) out.push('Chorus');
+    else if (step === 3) out.push('Bridge');
+    else out.push(`Verse ${verse++}`);
+  }
+  return out;
 };
 
 const lyricLines = (sentence: string): string[] => {
@@ -751,7 +769,7 @@ const lyricLines = (sentence: string): string[] => {
 };
 
 function composeLyricsDraft(text: string, count: number): Draft {
-  const parts = LYRIC_PARTS[count] ?? LYRIC_PARTS[4];
+  const parts = lyricParts(count);
   const sentences = splitSentences(text);
   const seed = hash(`lyrics:${text}`);
   const hook = (sentences[0] ?? text.trim().split('\n')[0] ?? '나의 노래').replace(/\s+/g, ' ').slice(0, 40);
@@ -862,16 +880,15 @@ function composePoetryDraft(text: string, count: number): Draft {
 }
 
 // ---------------------------------------------------------------- 모델 지시문
-// ---------------------------------------------------------------- 모델 지시문
 // 한 번에 다 쓰라고 하면 모델이 장을 짧게 끊는다. 그래서 설계도(제목·부제·장 제목)와
 // 장 쓰기를 나눠 부르고, 장마다 한 번씩 분량을 채운다.
-// 장수(2·4·6)와 스타일 요청은 사용자가 첫 화면에서 고른 값이다.
+// 장수(1·2·4·5·20)와 스타일 요청은 사용자가 첫 화면에서 고른 값이다.
 export const aiPlanSystem = (count = 4, genre = 'essay') => {
   if (genre === 'lyrics') {
     return [
       '너는 한국어 노래 가사를 기획하는 작사가다. 독자가 적어 준 경험(또는 프롬프트)으로 한 곡의 설계도를 만든다.',
       `곡 제목·부제·한 줄 소개를 짓고, 정확히 ${count}개 파트의 이름과 한 줄 설명을 정한다. 가사는 쓰지 않는다.`,
-      `파트는 다음 순서에서 앞에서부터: ${(LYRIC_PARTS[count === 2 || count === 6 ? count : 4]).join(', ')}.`,
+      `파트는 다음 순서에서 앞에서부터: ${lyricParts(count).join(', ')}.`,
       '제목은 18자 이내, 부제는 22자 이내, 한 줄 소개는 60자 이내.',
       '독자가 쓴 낱말과 사실을 살린다. 독자가 쓰지 않은 사건·인물·숫자를 지어내지 않는다.',
       '출력은 JSON 하나만. 설명·머리말·코드블록 없이 다음 형식:',
@@ -880,7 +897,7 @@ export const aiPlanSystem = (count = 4, genre = 'essay') => {
   }
   if (genre === 'poetry') {
     return [
-      '너는 한국어 시집을 기획하는 시인이다. 독자가 적어 준 경험(또는 프롬프트)으로 짧은 시집의 설계도를 만든다.',
+      '너는 한국어 시집을 기획하는 시인이다. 독자가 적어 준 경험(또는 프롬프트)으로 시집 한 권의 설계도를 만든다.',
       `시집 제목·부제·한 줄 소개를 짓고, 정확히 ${count}편의 시 제목과 그 시에 담을 이미지 한 줄을 정한다. 시는 쓰지 않는다.`,
       '시 제목은 12자 이내. 서로 다른 제목이어야 하고, 제목만 읽어도 장면이 떠오르게 짓는다.',
       '부제는 22자 이내, 한 줄 소개는 60자 이내.',
@@ -890,7 +907,7 @@ export const aiPlanSystem = (count = 4, genre = 'essay') => {
     ].join('\n');
   }
   return [
-    '너는 한국어 단행본을 기획하는 편집자다. 독자가 적어 준 경험(또는 프롬프트)으로 짧은 책 한 권의 설계도를 만든다.',
+    '너는 한국어 단행본을 기획하는 편집자다. 독자가 적어 준 경험(또는 프롬프트)으로 책 한 권의 설계도를 만든다.',
     `장르에 맞는 제목·부제·한 줄 소개를 짓고, 정확히 ${count}장의 제목과 한 줄 요약을 정한다. 본문은 쓰지 않는다.`,
     '독자가 쓴 낱말과 사실을 살린다. 독자가 쓰지 않은 사건·인물·숫자·장소를 지어내지 않는다.',
     '제목은 18자 이내, 부제는 22자 이내, 한 줄 소개는 60자 이내. 장 제목은 서로 달라야 한다.',
@@ -947,13 +964,14 @@ export const aiChapterSystem = (genre = 'essay') =>
 
 export function aiChapterUser(input: {
   text: string; genre: string; title: string; subtitle: string; logline: string;
-  outline: { title: string; summary: string }[]; no: number; style?: string;
+  items: { no: number; title: string; summary: string }[]; no: number; style?: string;
 }): string {
   const poetry = input.genre === 'poetry';
   const lyrics = input.genre === 'lyrics';
   const unit = lyrics ? '파트' : poetry ? '편' : '장';
-  const list = input.outline.map((c, i) => `${i + 1}${unit}. ${c.title} — ${c.summary}`).join('\n');
-  const task = `이번에 쓸 ${unit}: ${input.no}${unit}. ${input.outline[input.no - 1]?.title ?? ''} — ${input.outline[input.no - 1]?.summary ?? ''}`;
+  const list = input.items.map((c) => `${c.no}${unit}. ${c.title} — ${c.summary}`).join('\n');
+  const item = input.items.find((c) => c.no === input.no) ?? input.items[0];
+  const task = `이번에 쓸 ${unit}: ${input.no}${unit}. ${item?.title ?? ''} — ${item?.summary ?? ''}`;
   const ask = lyrics
     ? '이 파트의 가사만 4~8행으로 쓴다. 행 끝 라임을 맞춘다.'
     : poetry
@@ -974,6 +992,102 @@ export function aiChapterUser(input: {
 
 export type BookPlan = { title: string; subtitle: string; logline: string; chapters: { title: string; summary: string }[] };
 
+// ---------------------------------------------------------------- 이어 쓰기
+// 이미 쓴 장의 본문에서 '이 작품의 문체 지문'을 뽑는다. 장마다 같은 지문을 넣어야 말투·시점이 달라지지 않는다.
+export const aiToneSystem = [
+  '너는 문체를 읽어 내는 편집자다. 주어진 작품의 이미 쓰인 본문만 읽는다.',
+  '이어 쓸 사람이 그대로 따라야 할 "문체 지문"을 한국어 한 단락(6줄 이내)으로 적는다.',
+  '반드시 담을 것: 서술 인칭(1인칭/3인칭)과 서술자, 시제(과거/현재), 어미·말통(해라체/해요체/합쇼체/문어체), 문장 길이와 호흡, 문단 구성, 자주 쓰는 접속·부사·비유, 인물을 부르는 방식.',
+  '본문에 실제로 나온 것만 쓴다. 추측하거나 평가하지 않고, 새 문장을 쓰지 않는다.',
+  '출력은 그 지문만. 머리말·목록 기호·인사말을 붙이지 않는다.',
+].join('\n');
+
+export const aiToneUser = (input: { genre: string; title: string; body: string }) =>
+  [`장르: ${genreLabel(input.genre)}`, `작품: ${input.title}`, `이미 쓴 본문:\n${input.body.slice(0, 4500)}`].join('\n\n');
+
+// 이어 붙일 장들의 제목·한 줄 요약만 정한다(이미 쓴 장과 겹치지 않게).
+export const aiContinuePlanSystem = (count: number, genre = 'essay') => {
+  const unit = genre === 'lyrics' ? '파트' : genre === 'poetry' ? '편' : '장';
+  return [
+    '너는 이어 쓰는 책의 편집자다. 이미 쓰인 작품에 뒤이어 붙일 장들의 제목과 한 줄 요약만 정한다. 본문은 쓰지 않는다.',
+    `정확히 ${count}${unit}의 제목과 한 줄 요약을 낸다.`,
+    '이미 있는 장 제목과 겹치지 않는다. 앞 장에서 연 흐름을 이어받아 자연스럽게 다음으로 넘어간다.',
+    '작품의 말투·시점·소재를 그대로 유지한다. 새 인물·새 사건을 함부로 만들지 않는다.',
+    '출력은 JSON 하나만. 설명·머리말·코드블록 없이 다음 형식:',
+    '{"chapters":[{"title":"...","summary":"한 줄 요약"}]}',
+  ].join('\n');
+};
+
+export const aiContinuePlanUser = (input: {
+  genre: string; title: string; logline: string; tone?: string; tail: string;
+  existingTitles: string[]; direction?: string;
+}) =>
+  [
+    `장르: ${genreLabel(input.genre)}`,
+    `작품 제목: ${input.title}`,
+    input.logline ? `한 줄 소개: ${input.logline}` : '',
+    input.tone?.trim() ? `[문체 지문]\n${input.tone.trim()}` : '',
+    input.existingTitles.length ? `이미 쓴 장:\n${input.existingTitles.join(' / ')}` : '',
+    input.tail ? `마지막 장 본문(끝부분):\n${input.tail.slice(-1200)}` : '',
+    input.direction?.trim() ? `이어 쓸 방향(저자 요청): ${input.direction.trim()}` : '',
+  ].filter(Boolean).join('\n\n');
+
+const CONTINUE_LOCK = [
+  '너는 이미 쓰인 작품을 이어 쓰는 작가다. 앞 장과 같은 작품의 다음 장 하나만 쓴다.',
+  '문체 지문과 앞 장 본문을 그대로 따른다. 시점·인물 호칭·시제·어미·문장 길이·문단 호흡을 바꾸지 않는다.',
+  '앞 장이 끝난 자리에서 시작한다. 앞 장을 요약하거나 되풀이하지 않고, 새로 시작하지도 않는다.',
+  '인물·사물·장소·고유명사는 앞 장에 나온 그대로 쓴다. 새 인물·새 사건을 만들지 않는다.',
+  '방향이 주어지면 그 방향으로 전개하되 말투는 그대로 둔다.',
+  '다음 장을 예고하지 않는다. 이 장 안에서 시작해 이 장 안에서 머문다.',
+].join('\n');
+
+export const aiContinueChapterSystem = (genre = 'essay') => [aiChapterSystem(genre), CONTINUE_LOCK].join('\n\n');
+
+export function aiContinueChapterUser(input: {
+  genre: string; title: string; subtitle: string; logline: string; tone?: string; tail: string;
+  existingTitles: string[]; items: { no: number; title: string; summary: string }[];
+  no: number; direction?: string; style?: string;
+}): string {
+  const poetry = input.genre === 'poetry';
+  const lyrics = input.genre === 'lyrics';
+  const unit = lyrics ? '파트' : poetry ? '편' : '장';
+  const list = input.items.map((c) => `${c.no}${unit}. ${c.title} — ${c.summary}`).join('\n');
+  const item = input.items.find((c) => c.no === input.no) ?? input.items[0];
+  const task = `이번에 쓸 ${unit}: ${input.no}${unit}. ${item?.title ?? ''} — ${item?.summary ?? ''} (이번에 이어 쓰는 ${input.items.length}${unit} 중 ${input.items.findIndex((c) => c.no === input.no) + 1}번째)`;
+  const ask = lyrics
+    ? '이 파트의 가사만 4~8행으로 쓴다. 앞 파트의 행 끝 라임과 리듬을 그대로 잇는다.'
+    : poetry
+      ? '이 시 한 편만 6~14행으로 쓴다. 앞 시의 이미지와 목소리를 이어받고, 연은 2~4개로 나눈다.'
+      : '이 장의 본문만 500~700자로 쓴다. 첫 문장은 앞 장의 마지막 문장에서 자연스럽게 이어지게 쓴다.';
+  return [
+    `장르: ${genreLabel(input.genre)}`,
+    `작품 제목: ${input.title}`,
+    input.subtitle ? `부제: ${input.subtitle}` : '',
+    input.logline ? `한 줄 소개: ${input.logline}` : '',
+    input.style?.trim() ? `저자가 처음 고른 스타일: ${input.style.trim()}` : '',
+    input.tone?.trim() ? `[이 작품의 문체 지문 — 그대로 따른다]\n${input.tone.trim()}` : '',
+    input.existingTitles.length ? `[이미 쓴 ${unit}]\n${input.existingTitles.join(' / ')}` : '',
+    input.tail ? `[앞 장 본문의 끝부분 — 이 문장들에 이어 쓴다]\n${input.tail.slice(-1600)}` : '',
+    `[이어 붙일 ${unit}]\n${list}`,
+    input.direction?.trim() ? `저자가 원한 이어질 방향: ${input.direction.trim()}` : '',
+    task,
+    ask,
+  ].filter(Boolean).join('\n\n');
+}
+
+// 설계도를 못 받았을 때: 이미 있는 문장에서 제목만 빌려 온다(새 사건을 지어내지 않는다).
+export function outlineFromText(text: string, count: number, unit = '장'): { title: string; summary: string }[] {
+  const sentences = splitSentences(text).filter((s) => s.length >= 2);
+  const seen = new Set<string>();
+  return Array.from({ length: count }, (_, i) => {
+    const seed = sentences[i % Math.max(1, sentences.length)] ?? '';
+    let title = shortTitle(seed) || `${i + 1}${unit}`;
+    if (seen.has(title)) title = `${title} ${i + 1}`;
+    seen.add(title);
+    return { title, summary: '' };
+  });
+}
+
 // 설계도 JSON을 읽는다. 배열이 겹겹이 온 경우(모델이 자주 그러는)도 펴서 받는다.
 // count는 사용자가 고른 장수(2·4·6). 그만큼만 받고, 한 장 모자라면 받아 준다(나머지는 규칙 기반이 붙인다).
 export function parsePlan(raw: string, count = 4, unit = '장'): BookPlan | null {
@@ -990,7 +1104,11 @@ export function parsePlan(raw: string, count = 4, unit = '장'): BookPlan | null
     };
     walk(data.chapters);
     const chapters = flat.slice(0, count).map((c, i) => ({
-      title: String(c.title ?? '').replace(/^\s*\d+\s*(장|\.|\)|:)\s*/, '').trim().slice(0, 30) || `${i + 1}장`,
+      // 모델이 붙이는 번호·마침표('3장. ', '3. ', '- ')를 걺어 낸다.
+      title: String(c.title ?? '')
+        .replace(/^\s*\d+\s*(장|편|파트|\.|\)|:)\s*/, '')
+        .replace(/^[\s.·\-–—:)\]]+/, '')
+        .trim().slice(0, 30) || `${i + 1}${unit}`,
       summary: String(c.summary ?? '').trim().slice(0, 80),
     }));
     // 설계도가 조금 모자라도 받는다(모자란 장은 부르는 쪽이 규칙 기반 제목으로 채운다).

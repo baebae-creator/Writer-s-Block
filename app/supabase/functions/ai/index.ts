@@ -17,8 +17,10 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { stagesFor, type Question } from './interviewBank.ts';
 import {
-  aiChapterSystem, aiChapterUser, aiPlanSystem, aiPlanUser,
-  cleanChapter, composeDraft, parsePlan, type Draft,
+  aiChapterSystem, aiChapterUser, aiContinueChapterSystem, aiContinueChapterUser,
+  aiContinuePlanSystem, aiContinuePlanUser, aiPlanSystem, aiPlanUser,
+  aiToneSystem, aiToneUser,
+  cleanChapter, composeDraft, outlineFromText, parsePlan, type Draft,
 } from './oneShot.ts';
 
 const CORS = {
@@ -27,12 +29,16 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot';
+type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot' | 'continue_book';
+type BookMetaBody = { title?: string; subtitle?: string; logline?: string };
 type Body = {
   mode: Mode; book_id: string; text?: string; chapter_id?: string; genre?: string;
   chapter_count?: number; style_prompt?: string;
+  // 여러 번 나눠 쓸 때(20장): 이어 받을 장 번호, 한 번에 쓸 장수, 앞서 받은 설계도·책 정보
+  start_chapter?: number; batch_size?: number; direction?: string; total_no?: number;
+  outline?: { title: string; summary: string }[]; book_meta?: BookMetaBody;
 };
-const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot'];
+const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book'];
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
@@ -78,7 +84,7 @@ Deno.serve(async (req) => {
   // RLS 덕분에 본인 책만 읽힌다
   const { data: book } = await db
     .from('books')
-    .select('id,genre,title,one_liner,assist_level,voice_profile,style_prompt_id,style_ref_ids')
+    .select('id,genre,title,subtitle,logline,one_liner,assist_level,voice_profile,style_prompt_id,style_ref_ids,cover_style,cover_primary,cover_secondary')
     .eq('id', body.book_id)
     .maybeSingle();
   if (!book) return json({ error: '책을 찾을 수 없습니다.' }, 404);
@@ -89,19 +95,33 @@ Deno.serve(async (req) => {
     if (body.mode === 'interview') return json(await interview(db, user.id, book, style));
     if (body.mode === 'material') return json(await materials(db, user.id, book, style));
     if (body.mode === 'one_shot') return json(await oneShot(db, user.id, book, style, body));
+    if (body.mode === 'continue_book') return json(await continueBook(db, user.id, book, style, body));
     return json(await writingHelp(db, user.id, book, style, body));
   } catch (e) {
     console.error(e);
-    if (body.mode === 'one_shot') {
-      // 한 방 생성은 어떤 경우에도 멈추지 않는다: 남은 문장으로 책을 엮어 돌려준다.
+    if (body.mode === 'one_shot' && (body.start_chapter ?? 1) <= 1) {
+      // 예상하지 못한 오류가 나도 첫 장은 남긴다: 적어 준 문장으로 한 장짜리 책을 엮어 돌려준다.
       try {
-        const fallback = composeDraft(
-          (body.text ?? book.one_liner ?? '').trim() || '나의 기록',
-          body.genre ?? book.genre,
-          chapterCount(body.chapter_count),
-        );
-        const saved = await saveDraft(db, user.id, book, style, fallback, 'rule-based', body.text ?? '');
-        return json({ ...payload(fallback, saved, 'rule-based', false), notice: 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.' });
+        const text = (body.text ?? book.one_liner ?? '').trim() || '나의 기록';
+        const genre = body.genre ?? book.genre;
+        const draft = composeDraft(text, genre, chapterCount(body.chapter_count));
+        const first = draft.chapters[0];
+        const { data: row } = await db.from('chapters').upsert({
+          book_id: book.id, no: 1, title: first?.title ?? '1장', summary: first?.summary ?? '',
+          content: first?.content ?? text, source: 'ai_draft',
+        }, { onConflict: 'book_id,no' }).select('id').single();
+        await db.from('books').update({
+          title: draft.title, subtitle: draft.subtitle, logline: draft.logline, status: 'done',
+          cover_style: draft.coverStyle, cover_primary: draft.primary, cover_secondary: draft.secondary,
+        }).eq('id', book.id);
+        return json({
+          title: draft.title, subtitle: draft.subtitle, logline: draft.logline,
+          chapters: [{ no: 1, title: first?.title ?? '1장', summary: first?.summary ?? '', content: first?.content ?? text }],
+          outline: [], written: row ? 1 : 0, total: chapterCount(body.chapter_count), next_start: null,
+          cover: { style: draft.coverStyle, primary: draft.primary, secondary: draft.secondary },
+          model: 'rule-based', saved: !!row,
+          notice: 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.', ai: 'off',
+        });
       } catch (inner) {
         console.error(inner);
       }
@@ -113,7 +133,9 @@ Deno.serve(async (req) => {
 // ------------------------------------------------------------------ 문체
 type Book = {
   id: string; genre: string; title: string; one_liner: string; assist_level: string;
-  voice_profile: { rules?: string[]; sample_sentences?: string[] } | null;
+  subtitle: string | null; logline: string | null;
+  cover_style: string | null; cover_primary: string | null; cover_secondary: string | null;
+  voice_profile: { rules?: string[]; sample_sentences?: string[]; style_brief?: string } | null;
   style_prompt_id: string | null; style_ref_ids: string[];
 };
 type Style = { promptId: string | null; instruction: string; refIds: string[] };
@@ -357,75 +379,46 @@ async function writingHelp(db: SupabaseClient, userId: string, book: Book, style
   });
   return { output: result.text, generation_id: generationId, model: result.model };
 }
+// ------------------------------------------------------------------ 한 방에 책 한 권 · 이어 쓰기
+//
+// 입력(새 작품):  { mode:'one_shot', book_id, text, genre, chapter_count, start_chapter?, batch_size?, outline?, book_meta? }
+// 입력(이어 쓰기): { mode:'continue_book', book_id, genre?, chapter_count(더할 장수), start_chapter?, batch_size?, direction?, outline? }
+//
+// 장수는 사용자가 고른 1·2·4·5·20장을 그대로 지킨다.
+// 20장을 한 번에 부르면 함수 제한 시간(장마다 모델을 부르므로 60~150초)에 걸리므로,
+// 앱이 4장씩 나눠 여러 번 부른다. 이미 저장한 장은 지우지 않으므로 중간에 실패해도 쓴 만큼은 남고,
+// 다음 요청(start_chapter)이 빠진 장부터 이어 받는다.
+// 이어 쓰기는 이미 저장된 작품의 문체 지문(aiToneSystem)과 마지막 장 본문을 장마다 넣어 말투·시점을 고정한다.
 
-// ------------------------------------------------------------------ 한 방에 책 한 권
-// 입력: { mode: 'one_shot', book_id, text(프롬프트 한 줄 또는 경험 6문장), genre }
-// 하는 일: 제목·부제·한 줄 소개·표지·4장을 만들고 books/chapters에 저장한다. 모델이 없거나 실패해도 멈추지 않는다.
 type SaveResult = { saved: boolean; notice?: string };
+type OutlineItem = { title: string; summary: string };
+type BookMeta = { title: string; subtitle: string; logline: string; coverStyle: string; primary: string; secondary: string };
+type Prepared = { no: number; title: string; summary: string; content: string; model: string };
 
-const payload = (draft: Draft, saved: SaveResult, model: string, aiUsed: boolean) => ({
-  title: draft.title,
-  subtitle: draft.subtitle,
-  logline: draft.logline,
-  chapters: draft.chapters.map((c, i) => ({ no: i + 1, title: c.title, summary: c.summary, content: c.content })),
-  cover: { style: draft.coverStyle, primary: draft.primary, secondary: draft.secondary },
-  model,
-  saved: saved.saved,
-  notice: saved.notice,
-  ai: aiUsed ? 'on' : 'off',
-});
+// 사용자가 고른 분량(1·2·4·5·20장). 그 밖의 값은 4장으로 본다.
+const chapterCount = (value?: number) => {
+  const n = Math.round(Number(value ?? 4));
+  if (!Number.isFinite(n)) return 4;
+  return Math.max(1, Math.min(20, n));
+};
 
-async function saveDraft(
-  db: SupabaseClient, userId: string, book: Book, style: Style,
-  draft: Draft, model: string, text: string,
-): Promise<SaveResult> {
-  const { error: bookError } = await db.from('books').update({
-    title: draft.title,
-    subtitle: draft.subtitle,
-    logline: draft.logline,
-    status: 'done',
-    assist_level: 'draft',
-    cover_style: draft.coverStyle,
-    cover_primary: draft.primary,
-    cover_secondary: draft.secondary,
-  }).eq('id', book.id);
-  if (bookError) {
-    console.error('one_shot book', bookError);
-    return { saved: false, notice: '책 정보를 저장하지 못했습니다.' };
-  }
+// 한 요청에서 쓰는 장수. 모델 호출 수와 함수 시간 안에 들어오게 5장을 넘기지 않는다.
+const batchSize = (value?: number) => {
+  const n = Math.round(Number(value ?? 4));
+  if (!Number.isFinite(n)) return 4;
+  return Math.max(1, Math.min(5, n));
+};
 
-  // 다시 만들면 앞서 만든 장을 지우고 새로 놓는다(저자가 고쳐 둔 장은 이 요청에서만 사라진다).
-  await db.from('chapters').delete().eq('book_id', book.id);
+const unitOf = (genre: string) => (genre === 'lyrics' ? '파트' : genre === 'poetry' ? '편' : '장');
 
-  let wrote = 0;
-  for (let i = 0; i < draft.chapters.length; i++) {
-    const c = draft.chapters[i];
-    // 내용을 비운 채 먼저 넣어 장 id를 얻고, AI 기록을 남긴 뒤 본문을 채운다.
-    // 그래야 서버(0017 트리거)가 '이 장은 AI가 썼다'를 알고 저자 문장 비율을 0으로 계산한다.
-    const { data: row, error: insertError } = await db.from('chapters').insert({
-      book_id: book.id, no: i + 1, title: c.title, summary: c.summary, content: '', source: 'ai_draft',
-    }).select('id').single();
-    if (insertError || !row) {
-      console.error('one_shot chapter', insertError);
-      continue;
-    }
-    await logGeneration(db, {
-      userId, book, mode: 'draft', style, prompt: aiChapterSystem(book.genre),
-      inputText: text, output: c.content, model, chapterId: row.id,
-    });
-    const { error: contentError } = await db.from('chapters').update({ content: c.content }).eq('id', row.id);
-    if (contentError) {
-      console.error('one_shot content', contentError);
-      continue;
-    }
-    wrote++;
-  }
-  if (wrote !== draft.chapters.length) return { saved: wrote > 0, notice: '일부 장을 저장하지 못했습니다.' };
-  return { saved: true };
-}
+const clampInt = (value: unknown, min: number, max: number, fallback: number) => {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+};
 
-// 사용자가 고른 분량(2·4·6장). 그 밖의 값은 4장으로 본다.
-const chapterCount = (value?: number) => (value === 2 || value === 6 ? value : 4);
+const range = (from: number, to: number) =>
+  Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => from + i);
 
 // 가사는 '행 수'로 분량을 본다(짧은 행이 정상).
 const lineCount = (content: string) => content.split('\n').map((l) => l.trim()).filter(Boolean).length;
@@ -444,108 +437,435 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, i: number
   return out;
 }
 
-async function oneShot(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
-  const text = (body.text ?? '').trim();
-  if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
-  const genre = body.genre ?? book.genre;
-  const count = chapterCount(body.chapter_count);
-  const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
+type ChapterRow = { id: string; no: number; title: string; summary: string; content: string };
+
+async function chaptersOf(db: SupabaseClient, bookId: string): Promise<ChapterRow[]> {
+  const { data } = await db.from('chapters').select('id,no,title,summary,content').eq('book_id', bookId).order('no');
+  return (data ?? []) as ChapterRow[];
+}
+
+// 앱이 다시 보낸 설계도(JSON). 두 번째 묶음부터는 설계도를 새로 짜지 않고 이걸 그대로 쓴다.
+function outlineFromBody(raw: unknown): OutlineItem[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: OutlineItem[] = [];
+  for (const row of raw) {
+    const r = row as { title?: unknown; summary?: unknown };
+    const title = String(r?.title ?? '').trim().slice(0, 40);
+    if (!title) continue;
+    out.push({ title, summary: String(r?.summary ?? '').trim().slice(0, 100) });
+  }
+  return out.length ? out : null;
+}
+
+// 설계도가 모자란 장은 규칙 기반 장 이름으로 채워 장수를 정확히 지킨다.
+function padOutline(outline: OutlineItem[], count: number, fallback: ChapterRow[] | { title: string; summary: string }[]): OutlineItem[] {
+  return Array.from({ length: count }, (_, i) => outline[i] ?? {
+    title: (fallback[i] as { title?: string })?.title ?? `${i + 1}장`,
+    summary: (fallback[i] as { summary?: string })?.summary ?? '',
+  });
+}
+
+// 새 작품의 설계도(제목·부제·한 줄 소개·장 제목). 실패하면 null.
+async function planNew(genre: string, count: number, text: string, stylePrompt: string) {
+  const unit = unitOf(genre);
+  const maxTokens = Math.min(4000, 700 + count * 90);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await callLLM(
+      'cheap',
+      `너는 경험서재의 기획 편집자다.\n${aiPlanSystem(count, genre)}`,
+      aiPlanUser(text, genre, stylePrompt),
+      maxTokens,
+      true,
+    );
+    if (!r) continue;
+    const plan = parsePlan(r.text, count, unit);
+    if (plan?.chapters?.length) return { plan, model: r.model };
+  }
+  return null;
+}
+
+// 이어 붙일 장들의 제목·한 줄 요약. 실패하면 마지막 장의 문장에서 제목만 빌려 온다(새 사건을 지어내지 않는다).
+async function planContinuation(
+  genre: string, count: number,
+  input: { genre: string; title: string; logline: string; tone: string; tail: string; existingTitles: string[]; direction: string },
+): Promise<OutlineItem[]> {
+  const unit = unitOf(genre);
+  const maxTokens = Math.min(4000, 700 + count * 90);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await callLLM('cheap', aiContinuePlanSystem(count, genre), aiContinuePlanUser(input), maxTokens, true);
+    if (!r) continue;
+    const plan = parsePlan(r.text, count, unit);
+    if (plan?.chapters?.length) return plan.chapters;
+  }
+  return outlineFromText(input.tail, count, unit);
+}
+
+// 이어 쓸 장의 문체 지문. 실패하면 빈 문자열(그래도 마지막 장 본문을 프롬프트에 넣어 이어 쓴다).
+async function toneOf(genre: string, title: string, body: string): Promise<{ tone: string; model: string }> {
+  const r = await callLLM('cheap', aiToneSystem, aiToneUser({ genre, title, body }), 500);
+  return { tone: r ? r.text.trim().slice(0, 700) : '', model: r?.model ?? 'rule-based' };
+}
+
+// 장 본문을 쓴다. 2장씩 동시에 부르고, 짧으면 한 번 더 부른다.
+async function writeChapters(
+  db: SupabaseClient, userId: string, book: Book, style: Style,
+  args: {
+    genre: string;
+    mode: 'new' | 'continue';
+    items: { no: number; title: string; summary: string }[];
+    meta: BookMeta;
+    sourceText: string;
+    stylePrompt: string;
+    tone: string;
+    tail: string;
+    existingTitles: string[];
+    direction?: string;
+    allowTemplateFill: boolean;
+  },
+): Promise<{ prepared: Prepared[]; model: string; notice?: string }> {
+  const { genre } = args;
   const isLyrics = genre === 'lyrics';
   const isPoetry = genre === 'poetry';
   const minChars = isLyrics ? 2 : 300; // 이보다 짧으면 한 번 더 쓴다
-  const keepChars = isLyrics ? 2 : 200; // 이보다 짧으면 버린다
-  // 가사·시는 행 단위로 분량을 본다(짧은 행이 정상). 시는 5행 미만이면 한 번 더 쓰고, 3행 미만은 버린다.
   const enough = (content: string) =>
     isLyrics ? lineCount(content) >= 4 : isPoetry ? lineCount(content) >= 5 : content.replace(/\s/g, '').length >= minChars;
-  const keep = (content: string) =>
-    isLyrics ? lineCount(content) >= keepChars : isPoetry ? lineCount(content) >= 3 : content.replace(/\s/g, '').length >= keepChars;
+  const usable = (content: string) =>
+    content.trim().length >= (isLyrics || isPoetry ? 10 : 40);
 
-  // 규칙 기반 초안은 언제나 먼저 만들어 둔다: 설계도(AI)가 실패해도 제목·표지·장 이름은 여기서 가져온다.
-  const base = composeDraft(text, genre, count);
+  const system = args.mode === 'new' ? aiChapterSystem(genre) : aiContinueChapterSystem(genre);
+  const maxTokens = isLyrics ? 1200 : isPoetry ? 1400 : 2000;
+  const hint = isLyrics
+    ? '지금 쓴 가사는 행이 너무 적다. 이 파트를 6~8행으로 다시 쓴다. 행 끝 라임을 맞추고, 후렴이면 훅을 반복한다.'
+    : isPoetry
+      ? '지금 쓴 시는 행이 너무 적다. 이 시를 8~12행으로 다시 쓴다. 연을 2~3개로 나누고 여백을 살리며, 행 끝 소리를 살려 운율을 만든다.'
+      : '지금 쓴 글은 너무 짧다. 문단을 네 개로 늘려 550~700자로 다시 쓴다. 마지막 문단까지 반드시 쓴다.';
+  const promptFor = (no: number, extra = '') => {
+    const base = args.mode === 'new'
+      ? aiChapterUser({
+          text: args.sourceText, genre, title: args.meta.title, subtitle: args.meta.subtitle, logline: args.meta.logline,
+          items: args.items, no, style: args.stylePrompt,
+        })
+      : aiContinueChapterUser({
+          genre, title: args.meta.title, subtitle: args.meta.subtitle, logline: args.meta.logline,
+          tone: args.tone, tail: args.tail, existingTitles: args.existingTitles,
+          items: args.items, no, direction: args.direction, style: args.stylePrompt,
+        });
+    return extra ? `${base}\n\n${extra}` : base;
+  };
 
-  const allowed = AI_ON ? await underLimit(db, userId) : false;
-  let draft: Draft | null = null;
-  let notice: string | undefined;
+  const first = await mapLimit(args.items, 2, async (item) => {
+    const r = await callLLM('premium', system, promptFor(item.no), maxTokens);
+    return r ? { no: item.no, content: cleanChapter(r.text, genre), model: r.model } : null;
+  });
+  const second = await mapLimit(first, 2, async (r, i) => {
+    const item = args.items[i];
+    if (r && enough(r.content)) return r;
+    // 무료 등급은 연속 호출에 429를 낸다. 잠깐 쉬었다가 한 번 더 부른다.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    const r2 = await callLLM('premium', system, promptFor(item.no, hint), maxTokens);
+    const again = r2 ? { no: item.no, content: cleanChapter(r2.text, genre), model: r2.model } : null;
+    const best = [r, again].filter(Boolean) as { no: number; content: string; model: string }[];
+    if (!best.length) return null;
+    return best.sort((a, b) => b.content.length - a.content.length)[0];
+  });
+
+  // AI가 비운 칸: 키 없는 규칙 기반으로 장수를 채울 수 있으면 채운다(짧은 책에서만).
+  let template: Draft['chapters'] | null = null;
+  const prepared: Prepared[] = [];
+  let failed = 0;
+  for (let i = 0; i < args.items.length; i++) {
+    const item = args.items[i];
+    const r = second[i];
+    if (r && usable(r.content)) {
+      prepared.push({ no: item.no, title: item.title, summary: item.summary, content: r.content, model: r.model });
+      continue;
+    }
+    if (args.allowTemplateFill) {
+      if (!template) template = composeDraft(args.sourceText || args.meta.logline, genre, item.no).chapters;
+      const t = template[item.no - 1] ?? template[0];
+      if (t) {
+        prepared.push({ no: item.no, title: item.title || t.title, summary: item.summary, content: t.content, model: 'rule-based' });
+        continue;
+      }
+    }
+    failed++;
+  }
+  const model = prepared.find((p) => p.model !== 'rule-based')?.model ?? 'rule-based';
+  const notice = failed && !args.allowTemplateFill
+    ? '일부 장은 AI가 쓰지 못했어요. 잠시 후 이어 쓰기로 마저 쓸 수 있어요.'
+    : undefined;
+  return { prepared, model, notice };
+}
+
+// 장을 저장한다. 앞서 쓴 장은 지우지 않고, 이번에 쓴 번호만 넣는다(다시 부르면 그 번호만 덮어쓴다).
+async function saveChapters(
+  db: SupabaseClient, userId: string, book: Book, style: Style,
+  prepared: Prepared[],
+  opts: { meta: BookMeta; text: string; styleBrief: string; genre: string; first: boolean; finalize: boolean },
+): Promise<SaveResult> {
+  if (opts.first) {
+    const { error: bookError } = await db.from('books').update({
+      title: opts.meta.title,
+      subtitle: opts.meta.subtitle,
+      logline: opts.meta.logline,
+      assist_level: 'draft',
+      cover_style: opts.meta.coverStyle,
+      cover_primary: opts.meta.primary,
+      cover_secondary: opts.meta.secondary,
+      status: opts.finalize ? 'done' : 'writing',
+      voice_profile: { ...(book.voice_profile ?? {}), style_brief: opts.styleBrief },
+    }).eq('id', book.id);
+    if (bookError) {
+      console.error('one_shot book', bookError);
+      return { saved: false, notice: '책 정보를 저장하지 못했습니다.' };
+    }
+  } else if (opts.finalize) {
+    await db.from('books').update({ status: 'done' }).eq('id', book.id);
+  }
+
+  let wrote = 0;
+  for (const c of prepared) {
+    // 내용을 비운 채 먼저 넣어 장 id를 얻고, AI 기록을 남긴 뒤 본문을 채운다.
+    // 그래야 서버(0017·0018 트리거)가 '이 장은 AI가 썼다'를 알고 저자 문장 비율을 0으로 계산한다.
+    const { data: row, error: insertError } = await db.from('chapters').upsert({
+      book_id: book.id, no: c.no, title: c.title, summary: c.summary, content: '', source: 'ai_draft',
+    }, { onConflict: 'book_id,no' }).select('id').single();
+    if (insertError || !row) {
+      console.error('chapter upsert', insertError);
+      continue;
+    }
+    await logGeneration(db, {
+      userId, book, mode: 'draft', style, prompt: aiChapterSystem(opts.genre),
+      inputText: opts.text, output: c.content, model: c.model, chapterId: row.id,
+    });
+    const { error: contentError } = await db.from('chapters').update({ content: c.content }).eq('id', row.id);
+    if (contentError) {
+      console.error('chapter content', contentError);
+      continue;
+    }
+    wrote++;
+  }
+  if (!prepared.length) return { saved: false, notice: '장을 쓰지 못했습니다.' };
+  if (wrote !== prepared.length) return { saved: wrote > 0, notice: '일부 장을 저장하지 못했습니다.' };
+  return { saved: true };
+}
+
+const coverOf = (meta: BookMeta) => ({ style: meta.coverStyle, primary: meta.primary, secondary: meta.secondary });
+
+// 저장된 뒤의 실제 상태로 응답을 만든다(몇 장까지 썼는지, 다음에 쓸 번호가 무엇인지).
+async function batchPayload(
+  db: SupabaseClient, bookId: string,
+  base: {
+    meta: BookMeta; outline: OutlineItem[]; chapters: Prepared[]; startNo: number; total: number;
+    model: string; saved: boolean; notice?: string; aiUsed: boolean;
+  },
+) {
+  const rows = await chaptersOf(db, bookId);
+  const have = new Set(rows.filter((c) => c.content.trim()).map((c) => c.no));
+  const next = range(base.startNo, base.total).find((n) => !have.has(n)) ?? null;
+  // 책 상태는 실제로 저장된 장을 기준으로 정한다(빠진 장이 있으면 '쓰는 중'으로 남긴다).
+  if (base.chapters.length || base.saved) {
+    await db.from('books').update({ status: next === null ? 'done' : 'writing' }).eq('id', bookId);
+  }
+  const lastWritten = rows.reduce((m, c) => Math.max(m, c.content.trim() ? c.no : 0), 0);
+  return {
+    title: base.meta.title,
+    subtitle: base.meta.subtitle,
+    logline: base.meta.logline,
+    cover: coverOf(base.meta),
+    outline: base.outline,
+    chapters: base.chapters.map((c) => ({ no: c.no, title: c.title, summary: c.summary, content: c.content })),
+    written: have.size,
+    last_no: lastWritten,
+    total: base.total,
+    next_start: next,
+    model: base.model,
+    saved: base.saved,
+    notice: base.notice,
+    ai: base.aiUsed ? 'on' : 'off',
+  };
+}
+
+// 새 작품: 설계도 → 고른 장수만큼 장 쓰기(한 요청에 batch_size장).
+async function oneShot(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const text = (body.text ?? '').trim() || book.one_liner.trim();
+  if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
+  const genre = body.genre ?? book.genre;
+  const total = chapterCount(body.chapter_count);
+  const batch = batchSize(body.batch_size);
+  const startNo = clampInt(body.start_chapter, 1, total, 1);
+  const endNo = Math.min(total, startNo + batch - 1);
+  const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
+  const unit = unitOf(genre);
+
+  const base = composeDraft(text, genre, total);
+  let meta: BookMeta = {
+    title: base.title, subtitle: base.subtitle, logline: base.logline,
+    coverStyle: base.coverStyle, primary: base.primary, secondary: base.secondary,
+  };
+  let outline: OutlineItem[] = base.chapters.map((c) => ({ title: c.title, summary: c.summary }));
+  const sent = outlineFromBody(body.outline);
+  if (sent && sent.length >= total) outline = sent.slice(0, total);
+  if (body.book_meta?.title) {
+    meta = {
+      ...meta,
+      title: String(body.book_meta.title).trim().slice(0, 80) || meta.title,
+      subtitle: String(body.book_meta.subtitle ?? '').trim().slice(0, 120),
+      logline: String(body.book_meta.logline ?? '').trim().slice(0, 200),
+    };
+  }
+
+  const existing = startNo > 1 ? await chaptersOf(db, book.id) : [];
+  const aiAllowed = AI_ON ? await underLimit(db, userId) : false;
+  let prepared: Prepared[] = [];
   let model = 'rule-based';
+  let notice: string | undefined;
 
-  if (allowed) {
-    // 1) 설계도: 제목·부제·한 줄 소개·장(파트) 제목 — 사용자가 고른 장수만큼. 실패하면 한 번 더.
-    let plan: ReturnType<typeof parsePlan> = null;
-    for (let attempt = 0; attempt < 2 && !plan; attempt++) {
-      const planResult = await callLLM(
-        'cheap',
-        `너는 경험서재의 기획 편집자다.\n${aiPlanSystem(count, genre)}`,
-        aiPlanUser(text, genre, stylePrompt),
-        1800,
-        true,
-      );
-      if (planResult) {
-        plan = parsePlan(planResult.text, count, isPoetry ? '편' : '장');
-        if (plan) model = planResult.model;
+  if (!AI_ON) {
+    // 모델 키가 아예 없을 때: 예전처럼 규칙 기반으로 고른 장수만큼 엮는다(멈추지 않는다).
+    prepared = base.chapters
+      .map((c, i) => ({ no: i + 1, title: c.title, summary: c.summary, content: c.content, model: 'rule-based' }))
+      .filter((c) => c.no >= startNo && c.no <= endNo);
+    notice = 'AI를 쓰지 못해 적어 주신 문장으로 책을 엮었습니다.';
+  } else if (!aiAllowed) {
+    return batchPayload(db, book.id, {
+      meta, outline, chapters: [], startNo, total, model, saved: false, aiUsed: true,
+      notice: '오늘 AI 사용 한도를 다 써서 지금은 장을 쓸 수 없어요. 내일 이어 쓰면 됩니다.',
+    });
+  } else {
+    if (!sent || sent.length < total) {
+      const planned = await planNew(genre, total, text, stylePrompt);
+      if (planned) {
+        const p = planned.plan;
+        meta = {
+          ...meta,
+          title: (p.title || meta.title).slice(0, 80),
+          subtitle: p.subtitle.slice(0, 120),
+          logline: (p.logline || meta.logline).slice(0, 200),
+        };
+        outline = padOutline(p.chapters, total, base.chapters);
+        model = planned.model;
+      } else {
+        notice = '구성을 짜지 못해 장 제목은 기본 구성으로 잡았어요.';
       }
     }
 
-    // 설계도를 못 받으면 규칙 기반 초안의 장 이름으로 대신한다. 그래도 본문은 AI가 쓴다.
-    const outline = plan?.chapters?.length ? plan.chapters : base.chapters.map((c) => ({ title: c.title, summary: c.summary }));
-    const outlineFull = Array.from({ length: count }, (_, i) => outline[i] ?? base.chapters[i] ?? { title: `${i + 1}장`, summary: '' });
-
-    const writeChapter = (no: number, extra = '') =>
-      callLLM(
-        'premium',
-        aiChapterSystem(genre),
-        `${aiChapterUser({
-          text, genre, title: plan?.title || base.title, subtitle: plan?.subtitle || base.subtitle,
-          logline: plan?.logline || base.logline, outline: outlineFull, no, style: stylePrompt,
-        })}${extra ? `\n\n${extra}` : ''}`,
-        isLyrics ? 1200 : isPoetry ? 1400 : 2000,
-      );
-
-    const first = await mapLimit(outlineFull, 2, (_, i) => writeChapter(i + 1));
-    // 설계도를 못 받았어도 본문을 AI가 썼으면 모델 이름은 AI로 표시한다.
-    if (!plan) {
-      const writer = first.find((r) => r);
-      if (writer) model = writer.model;
+    const items = range(startNo, endNo).map((no) => ({
+      no,
+      title: outline[no - 1]?.title ?? `${no}${unit}`,
+      summary: outline[no - 1]?.summary ?? '',
+    }));
+    const tailChapters = existing.slice(-2);
+    const tail = tailChapters.map((c) => c.content).join('\n\n').trim();
+    let tone = '';
+    if (startNo > 1 && tail) {
+      const t = await toneOf(genre, meta.title, tail);
+      tone = t.tone;
+      if (t.model !== 'rule-based') model = t.model;
     }
-    const written = await mapLimit(first, 2, async (r, i) => {
-      const content = r ? cleanChapter(r.text, genre) : '';
-      if (enough(content)) return content;
-      const again = await writeChapter(
-        i + 1,
-        isLyrics
-          ? '지금 쓴 가사는 행이 너무 적다. 이 파트를 6~8행으로 다시 쓴다. 행 끝 라임을 맞추고, 후렴이면 훅을 반복한다.'
-          : isPoetry
-            ? '지금 쓴 시는 행이 너무 적다. 이 시를 8~12행으로 다시 쓴다. 연을 2~3개로 나누고 여백을 살리며, 행 끝 소리를 살려 운율을 만든다.'
-            : '지금 쓴 글은 너무 짧다. 문단을 네 개로 늘려 550~700자로 다시 쓴다. 마지막 문단까지 반드시 쓴다.',
-      );
-      return again ? cleanChapter(again.text, genre) : content;
+    const wrote = await writeChapters(db, userId, book, style, {
+      genre,
+      mode: startNo > 1 ? 'continue' : 'new',
+      items,
+      meta,
+      sourceText: text,
+      stylePrompt,
+      tone,
+      tail,
+      existingTitles: existing.map((c) => `${c.no}${unit}. ${c.title}`),
+      // 처음 묶음에서만 규칙 기반으로 빈 칸을 채운다(나중 묶음은 말통이 달라지므로 채우지 않고 다시 부른다).
+      allowTemplateFill: startNo === 1 && total <= 6,
     });
-
-    const chapters = written
-      .map((content, i) => ({ title: outlineFull[i]?.title ?? `${i + 1}${isPoetry ? '편' : '장'}`, summary: outlineFull[i]?.summary ?? '', content }))
-      .filter((c) => keep(c.content));
-
-    const need = count <= 2 ? count : count - 1;
-    if (chapters.length >= need) {
-      draft = {
-        title: plan?.title || base.title,
-        subtitle: plan?.subtitle || base.subtitle,
-        logline: plan?.logline || base.logline,
-        chapters,
-        coverStyle: base.coverStyle,
-        primary: base.primary,
-        secondary: base.secondary,
-      };
-    }
-    if (!draft) notice = 'AI 응답을 쓰지 못해 적어 주신 문장으로 엮었습니다.';
-  } else if (AI_ON) {
-    notice = '오늘 AI 사용 한도를 다 써서 적어 주신 문장으로 엮었습니다.';
+    prepared = wrote.prepared;
+    if (wrote.model !== 'rule-based') model = wrote.model;
+    notice = notice ?? wrote.notice;
   }
 
-  if (!draft) {
-    draft = base;
-    model = 'rule-based';
+  const allWritten = prepared.length >= itemsLength(startNo, endNo);
+  const saved = await saveChapters(db, userId, book, style, prepared, {
+    meta, text, styleBrief: stylePrompt, genre, first: startNo === 1, finalize: allWritten && endNo >= total,
+  });
+  const payload = await batchPayload(db, book.id, {
+    meta, outline, chapters: prepared, startNo, total, model, saved: saved.saved, aiUsed: AI_ON,
+    notice: notice ?? saved.notice,
+  });
+  return payload;
+}
+
+const itemsLength = (from: number, to: number) => Math.max(0, to - from + 1);
+
+// 이어 쓰기: 이미 있는 작품의 말투·시점·흐름을 그대로 이어 새 장을 뒤에 붙인다.
+async function continueBook(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const genre = body.genre ?? book.genre;
+  const add = chapterCount(body.chapter_count);
+  const batch = batchSize(body.batch_size);
+  const unit = unitOf(genre);
+  const existing = await chaptersOf(db, book.id);
+  const withContent = existing.filter((c) => c.content.trim());
+  if (!withContent.length) return { error: '이어 쓸 본문이 없습니다. 먼저 한 장을 써 주세요.' };
+
+  const base = existing.reduce((m, c) => Math.max(m, c.no), 0);
+  // 이 작업이 더할 마지막 장 번호. 앱이 처음에 한 번 정해 계속 보낸다(묶음을 쓸수록 base가 늘어나므로).
+  // 없으면 '지금 마지막 장 + 이번에 더할 장수'로 본다.
+  const total = Math.min(base + add, Math.max(base + 1, clampInt(body.total_no, base + 1, base + add, base + add)));
+  const spanBase = Math.max(0, total - add); // 이 작업의 첫 장 바로 앞 번호
+  const startNo = clampInt(body.start_chapter, base + 1, total, base + 1);
+  const endNo = Math.min(total, startNo + batch - 1);
+  const direction = (body.direction ?? '').trim().slice(0, 300);
+  const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300) || (book.voice_profile?.style_brief ?? '').slice(0, 300);
+  const tail = withContent.slice(-2).map((c) => c.content).join('\n\n').trim().slice(-3500);
+  const existingTitles = existing.map((c) => `${c.no}${unit}. ${c.title}`);
+  const meta: BookMeta = {
+    title: book.title,
+    subtitle: book.subtitle ?? '',
+    logline: book.logline || book.one_liner,
+    coverStyle: book.cover_style || 'minimal',
+    primary: book.cover_primary || '#F4EFE6',
+    secondary: book.cover_secondary || '#2E3A3F',
+  };
+
+  const aiAllowed = AI_ON ? await underLimit(db, userId) : false;
+  if (!AI_ON) {
+    return batchPayload(db, book.id, {
+      meta, outline: [], chapters: [], startNo, total, model: 'rule-based', saved: false, aiUsed: false,
+      notice: '지금은 AI가 없어 이어 쓰지 못해요. AI를 켜면 같은 말투로 이어 쓸 수 있어요.',
+    });
+  }
+  if (!aiAllowed) {
+    return batchPayload(db, book.id, {
+      meta, outline: [], chapters: [], startNo, total, model: 'rule-based', saved: false, aiUsed: true,
+      notice: '오늘 AI 사용 한도를 다 써서 이어 쓰지 못해요. 내일 이어 쓰면 됩니다.',
+    });
   }
 
-  const saved = await saveDraft(db, userId, book, style, draft, model, text);
-  return { ...payload(draft, saved, model, AI_ON), notice: notice ?? saved.notice };
+  // 1) 문체 지문 — 이미 쓴 마지막 두 장에서 시점·어미·호흡·반복 표현을 뽑는다.
+  const { tone, model: toneModel } = await toneOf(genre, book.title, tail);
+  let model = toneModel;
+
+  // 2) 이어 붙일 장들의 제목·요약(앱이 보낸 설계도가 있으면 그대로 쓴다).
+  const sent = outlineFromBody(body.outline);
+  const outline = sent && sent.length >= add
+    ? sent.slice(0, add)
+    : await planContinuation(genre, add, { genre, title: book.title, logline: meta.logline, tone, tail, existingTitles, direction });
+
+  // 3) 이번 묶음의 장을 쓴다. 이 작업의 첫 장(spanBase+1) 기준으로 설계도에서 잘라 온다.
+  const offset = Math.max(0, startNo - spanBase - 1);
+  const items = range(startNo, endNo).map((no, i) => ({
+    no,
+    title: outline[offset + i]?.title ?? `${no}${unit}`,
+    summary: outline[offset + i]?.summary ?? '',
+  }));
+  const wrote = await writeChapters(db, userId, book, style, {
+    genre, mode: 'continue', items, meta, sourceText: tail, stylePrompt, tone, tail,
+    existingTitles, direction, allowTemplateFill: false,
+  });
+  if (wrote.model !== 'rule-based') model = wrote.model;
+
+  const saved = await saveChapters(db, userId, book, style, wrote.prepared, {
+    meta, text: tail, styleBrief: stylePrompt, genre, first: false, finalize: endNo >= total,
+  });
+  return batchPayload(db, book.id, {
+    meta, outline, chapters: wrote.prepared, startNo, total, model, saved: saved.saved, aiUsed: true,
+    notice: wrote.notice ?? saved.notice,
+  });
 }

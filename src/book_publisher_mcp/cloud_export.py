@@ -27,7 +27,7 @@ SUPABASE_KEY = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "sb_publishable_YY9sJs
 BUCKET = "exports"
 LINK_SECONDS = 3600
 FORMATS = ("pdf", "epub", "cover")
-COOLDOWN = 20  # 같은 사용자의 연속 요청 간격(초)
+COOLDOWN = 5  # 같은 사용자의 연속 요청 간격(초) — 서버가 절전에서 깨어나는 동안 두 번 눌리는 것만 막는다
 _last_call: dict[str, float] = {}
 
 
@@ -112,9 +112,6 @@ def signed_url(jwt: str, path: str) -> str:
 
 # ------------------------------------------------------------------ 만들기
 def export_book(jwt: str, book_id: str, formats: list[str] | None = None, trim: str = "ebook") -> dict:
-    from .epub_builder import build_epub
-    from .pdf_builder import build_pdf
-
     formats = [f for f in (formats or ["pdf", "epub"]) if f in FORMATS] or ["pdf", "epub"]
     if trim not in cover.TRIMS:
         raise ExportError(f"trim: {', '.join(cover.TRIMS)}")
@@ -122,7 +119,19 @@ def export_book(jwt: str, book_id: str, formats: list[str] | None = None, trim: 
     now = time.time()
     if now - _last_call.get(uid, 0) < COOLDOWN:
         raise ExportError("방금 파일을 만들었습니다. 잠시 후 다시 시도해 주세요.", 429)
-    _last_call[uid] = now
+    # 쿨다운은 '성공한 뒤'에만 시작한다. 실패하거나 두 번 눌러도 사용자가 잠기지 않게 한다.
+    try:
+        result = _export_book_body(jwt, book_id, formats, trim, uid)
+    except Exception:
+        _last_call.pop(uid, None)  # 실패한 요청은 사용자를 잠그지 않는다
+        raise
+    _last_call[uid] = time.time()
+    return result
+
+
+def _export_book_body(jwt: str, book_id: str, formats: list[str], trim: str, uid: str) -> dict:
+    from .epub_builder import build_epub
+    from .pdf_builder import build_pdf
 
     book = load_book(jwt, book_id)
     if book["author_id"] != uid:

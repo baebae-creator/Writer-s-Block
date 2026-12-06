@@ -1,6 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
+import ContinueSheet from '../../../components/ContinueSheet';
 import { Button, ErrorText, Loading, Screen } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { supabase } from '../../../lib/supabase';
@@ -14,8 +15,10 @@ export default function Reader() {
   const { id, no } = useLocalSearchParams<{ id: string; no: string }>();
   const { session } = useAuth();
   const [ch, setCh] = useState<Ch | null>(null);
-  const [book, setBook] = useState<{ title: string; author_id: string; subtitle: string | null } | null>(null);
+  const [book, setBook] = useState<{ title: string; author_id: string; subtitle: string | null; genre: string } | null>(null);
   const [nextNo, setNextNo] = useState<number | null>(null);
+  const [writtenCount, setWrittenCount] = useState(0);
+  const [showContinue, setShowContinue] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
 
@@ -32,11 +35,19 @@ export default function Reader() {
       // 차례(books.toc)는 누구나 볼 수 있고, 본문은 권한(1장 무료·체험권·구독)이 있을 때만 DB가 내준다
       const [{ data, error: e }, { data: b }] = await Promise.all([
         supabase.from('chapters').select('id,no,title,content').eq('book_id', id).eq('no', n).maybeSingle(),
-        supabase.from('books').select('toc,title,author_id,subtitle').eq('id', id).single(),
+        supabase.from('books').select('toc,title,author_id,subtitle,genre').eq('id', id).single(),
       ]);
       const toc = ((b?.toc ?? []) as { no: number }[]).map((t) => t.no);
       const next = toc.find((x) => x > n) ?? null;
-      if (b) setBook({ title: b.title as string, author_id: b.author_id as string, subtitle: (b.subtitle ?? null) as string | null });
+      if (b) {
+        setBook({
+          title: b.title as string,
+          author_id: b.author_id as string,
+          subtitle: (b.subtitle ?? null) as string | null,
+          genre: (b.genre ?? 'essay') as string,
+        });
+        setWrittenCount(toc.length);
+      }
       if (e) return setError(e.message);
       if (!data) {
         if (toc.includes(n)) setLocked(true);
@@ -116,22 +127,40 @@ export default function Reader() {
           {ch.title === '목차' ? '목차' : /^제\d+부\s*·/.test(ch.title) ? '' : `${ch.no}장`}
         </Text>
         {mine && !editing ? (
-          <Pressable
-            accessibilityRole="button"
-            onPress={startEdit}
-            hitSlop={8}
-            style={({ pressed }) => ({
-              paddingHorizontal: space.md,
-              paddingVertical: 6,
-              borderRadius: radius.pill,
-              borderWidth: 1,
-              borderColor: colors.line,
-              backgroundColor: colors.white,
-              opacity: pressed ? 0.6 : 1,
-            })}
-          >
-            <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.ink }}>✏️ 직접 수정하기</Text>
-          </Pressable>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowContinue(true)}
+              hitSlop={6}
+              style={({ pressed }) => ({
+                paddingHorizontal: space.md,
+                paddingVertical: 6,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: colors.accent,
+                backgroundColor: colors.tint,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: colors.accent }}>✍️ 이어 쓰기</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={startEdit}
+              hitSlop={6}
+              style={({ pressed }) => ({
+                paddingHorizontal: space.md,
+                paddingVertical: 6,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: colors.line,
+                backgroundColor: colors.white,
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: colors.ink }}>✏️ 직접 수정하기</Text>
+            </Pressable>
+          </View>
         ) : null}
         {mine && editing ? (
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -253,9 +282,12 @@ export default function Reader() {
           {mine ? (
             <View style={{ marginTop: space.xl }}>
               <Text style={[type.heading, { marginBottom: space.sm }]}>이 작품으로 더 하기</Text>
+              <Button label="✍️ 이 작품 이어 쓰기" onPress={() => setShowContinue(true)} />
               <Button
+                variant="secondary"
                 label="📚 책으로 묶으러 가기"
                 onPress={() => router.push('/compile')}
+                style={{ marginTop: space.sm }}
               />
               <Button
                 variant="secondary"
@@ -292,6 +324,20 @@ export default function Reader() {
             </View>
           ) : null}
         </View>
+      ) : null}
+      {mine && book ? (
+        <ContinueSheet
+          visible={showContinue}
+          bookId={id as string}
+          bookTitle={book.title}
+          genre={book.genre}
+          existingCount={writtenCount}
+          onClose={() => setShowContinue(false)}
+          onDone={(no) => {
+            setShowContinue(false);
+            router.replace({ pathname: '/read/[id]/[no]', params: { id, no: String(no) } });
+          }}
+        />
       ) : null}
     </Screen>
   );
