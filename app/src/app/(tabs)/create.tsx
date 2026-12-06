@@ -234,8 +234,6 @@ export default function Create() {
           stylePrompt,
         }).catch(() => null);
         setBusy(false);
-        setPicks([]);
-        setStyleText('');
         if (plan && plan.chapters.length) {
           router.replace({ pathname: '/book/[id]/toc', params: { id: book.id } });
         } else {
@@ -354,14 +352,16 @@ export default function Create() {
             </Text>
           </View>
           <View style={{ alignSelf: 'stretch' }}>
-            {steps.map((label, i) => (
-              <View key={label} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: space.sm }}>
-                <Text style={{ width: 22, color: i <= step ? colors.accent : colors.line, fontFamily: fonts.sansMedium }}>
-                  {i < step ? '✓' : i === step ? '·' : ''}
-                </Text>
-                <Text style={[type.body, { color: i <= step ? colors.ink : colors.muted }]}>{label}</Text>
-              </View>
-            ))}
+            {busyKind === 'write'
+              ? steps.map((label, i) => (
+                  <View key={label} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: space.sm }}>
+                    <Text style={{ width: 22, color: i <= step ? colors.accent : colors.line, fontFamily: fonts.sansMedium }}>
+                      {i < step ? '✓' : i === step ? '·' : ''}
+                    </Text>
+                    <Text style={[type.body, { color: i <= step ? colors.ink : colors.muted }]}>{label}</Text>
+                  </View>
+                ))
+              : null}
           </View>
         </View>
       </Screen>
