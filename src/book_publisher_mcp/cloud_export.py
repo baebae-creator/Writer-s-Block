@@ -72,7 +72,7 @@ def load_book(jwt: str, book_id: str) -> dict:
     # books↔profiles 임베드는 FK를 반드시 지정한다. 지정하지 않으면 read_passes·reading_progress까지
     # 다대다 관계로 보여 PostgREST가 300(PGRST201)을 돌려주고, 그 응답이 dict라 rows[0]에서 터졌다.
     rows = _json("GET", f"/rest/v1/books?id=eq.{q(book_id)}&select=id,author_id,title,subtitle,genre,logline,"
-                        f"cover_style,cover_primary,cover_secondary,profiles!books_author_id_fkey(nickname,bio)", jwt)
+                        f"cover_style,cover_primary,cover_secondary,cover_url,profiles!books_author_id_fkey(nickname,bio)", jwt)
     if not isinstance(rows, list) or not rows:
         raise ExportError("책을 찾을 수 없습니다.", 404)
     chapters = _json("GET", f"/rest/v1/chapters?book_id=eq.{q(book_id)}&select=no,title,content&order=no", jwt)
@@ -121,6 +121,23 @@ def signed_url(jwt: str, path: str) -> str:
     return f"{SUPABASE_URL}/storage/v1{link}" if link.startswith("/") else link
 
 
+def _fetch_cover_photo(url: str, out: Path) -> Path | None:
+    """저자가 올린 표지 사진(우리 Supabase covers 버킷의 공개 주소만)을 내려받는다. 실패하면 None(자리 표시로 그린다)."""
+    prefix = f"{SUPABASE_URL}/storage/v1/object/public/covers/"
+    if not url.startswith(prefix) or ".." in url:
+        return None
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:  # noqa: S310 — 우리 버킷 주소만 받는다
+            data = r.read(12 * 1024 * 1024 + 1)
+        if len(data) > 12 * 1024 * 1024:
+            return None
+        path = out / "photo"
+        path.write_bytes(data)
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ------------------------------------------------------------------ 만들기
 def export_book(jwt: str, book_id: str, formats: list[str] | None = None, trim: str = "ebook") -> dict:
     formats = [f for f in (formats or ["pdf", "epub"]) if f in FORMATS] or ["pdf", "epub"]
@@ -166,6 +183,10 @@ def _export_book_body(jwt: str, book_id: str, formats: list[str], trim: str, uid
 
     out = Path(tempfile.mkdtemp(prefix="gs-export-"))
     cover_path = out / "cover.png"
+    if theme and themes.THEMES[theme].get("photo"):
+        photo = _fetch_cover_photo(book.get("cover_url") or "", out)
+        if photo:
+            proj["info"]["photo"] = str(photo)
     if theme:
         custom = colors if colors[0] != "#F4EFE6" else None
         themes.render_front(proj["info"], theme, (1600, 2400), custom).save(cover_path)

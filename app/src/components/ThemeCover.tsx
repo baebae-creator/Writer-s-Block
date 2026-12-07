@@ -1,4 +1,5 @@
-import { Platform, Text, View, type TextStyle } from 'react-native';
+import { Image, Platform, Text, View, type TextStyle } from 'react-native';
+import { LayoutCover } from './LayoutCover';
 import { themeOf, type ThemeKey } from '../lib/bookThemes';
 import { fonts } from '../lib/theme';
 
@@ -7,10 +8,14 @@ import { fonts } from '../lib/theme';
 const keepWords = (Platform.OS === 'web' ? { wordBreak: 'keep-all' } : {}) as TextStyle;
 const KR = { lineBreakStrategyIOS: 'hangul-word' as const };
 
-type Props = { theme: ThemeKey; title: string; subtitle?: string; author?: string; width: number; colors?: [string, string] };
+type Props = {
+  theme: ThemeKey; title: string; subtitle?: string; author?: string; width: number; colors?: [string, string];
+  photo?: string | null; // 사진 양식에 넣을 저자 사진(books.cover_url)
+};
 
-export function ThemeCover({ theme, title, subtitle, author, width, colors }: Props) {
+export function ThemeCover({ theme, title, subtitle, author, width, colors, photo }: Props) {
   const t = themeOf(theme)!;
+  if (t.layout) return <LayoutCover t={t} title={title} subtitle={subtitle} author={author} width={width} colors={colors} photo={photo} />;
   const bg = colors?.[0] ?? t.bg;
   const fg = colors?.[1] ?? t.fg;
   const ac = t.accent;
@@ -174,9 +179,15 @@ export function ThemeCover({ theme, title, subtitle, author, width, colors }: Pr
     case 'photo_year':
       return (
         <View style={[base, { padding: P(20) }]}>
-          <View style={{ height: h * 0.5, backgroundColor: '#7E776D', alignItems: 'center', justifyContent: 'center' }}>
-            <View style={{ width: P(70), height: P(70), borderRadius: P(35), backgroundColor: '#5E5850' }} />
-            <View style={{ width: P(130), height: P(60), borderTopLeftRadius: P(65), borderTopRightRadius: P(65), backgroundColor: '#5E5850', marginTop: P(8) }} />
+          <View style={{ height: h * 0.5, backgroundColor: '#7E776D', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+            {photo ? (
+              <Image source={{ uri: photo }} style={[{ width: '100%', height: '100%' }, { filter: 'grayscale(1)' } as unknown as object]} resizeMode="cover" />
+            ) : (
+              <>
+                <View style={{ width: P(70), height: P(70), borderRadius: P(35), backgroundColor: '#5E5850' }} />
+                <View style={{ width: P(130), height: P(60), borderTopLeftRadius: P(65), borderTopRightRadius: P(65), backgroundColor: '#5E5850', marginTop: P(8) }} />
+              </>
+            )}
           </View>
           {subtitle && !small ? <Text style={{ marginTop: P(14), fontFamily: fonts.sans, fontSize: P(12), letterSpacing: P(2), color: ac }}>{subtitle}</Text> : null}
           <Text {...KR} style={serif(long ? 24 : 28, fg, { marginTop: P(6) })}>{title}</Text>

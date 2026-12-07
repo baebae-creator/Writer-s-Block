@@ -9,6 +9,7 @@ import { supabase } from '../../lib/supabase';
 import { space, type } from '../../lib/theme';
 
 type LibraryBook = {
+  cover_url?: string | null;
   id: string;
   title: string;
   subtitle: string;
@@ -31,7 +32,7 @@ export default function Library() {
     useCallback(() => {
       supabase
         .from('library_books')
-        .select('id,title,subtitle,genre,logline,author_name,author_share,rating,review_count,cover_style,cover_primary,cover_secondary')
+        .select('id,title,subtitle,genre,logline,author_name,author_share,rating,review_count,cover_style,cover_primary,cover_secondary,cover_url')
         .order('published_at', { ascending: false })
         .limit(30)
         .then(({ data, error: e }) => {
@@ -64,6 +65,7 @@ export default function Library() {
             <BookCover
               title={b.title}
               style={b.cover_style}
+              photo={b.cover_url}
               primary={b.cover_primary}
               secondary={b.cover_secondary}
               width={72}

@@ -13,6 +13,7 @@ import { supabase } from '../../lib/supabase';
 import { colors, space, type } from '../../lib/theme';
 
 type LibBook = {
+  cover_url?: string | null;
   id: string;
   title: string;
   subtitle: string;
@@ -120,6 +121,7 @@ export default function LibraryBook() {
           subtitle={book.subtitle}
           author={book.author_name}
           style={book.cover_style}
+          photo={book.cover_url}
           primary={book.cover_primary}
           secondary={book.cover_secondary}
           width={180}

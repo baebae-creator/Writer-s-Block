@@ -19,14 +19,15 @@ export type CoverProps = {
   primary: string;
   secondary: string;
   width: number;
+  photo?: string | null; // 사진 양식이면 저자 사진(books.cover_url)
 };
 
-export function BookCover({ title, subtitle, author, style, primary, secondary, width }: CoverProps) {
+export function BookCover({ title, subtitle, author, style, primary, secondary, width, photo }: CoverProps) {
   // 새 테마 12종이면 테마 표지로 그린다(색은 저장된 값, 없으면 테마 기본값).
   const theme = themeOf(style);
   if (theme) {
     const custom = primary && secondary && primary !== '#F4EFE6' ? ([primary, secondary] as [string, string]) : undefined;
-    return <ThemeCover theme={theme.key} title={title} subtitle={subtitle} author={author} width={width} colors={custom} />;
+    return <ThemeCover theme={theme.key} title={title} subtitle={subtitle} author={author} width={width} colors={custom} photo={photo} />;
   }
   const height = Math.round(width * 1.5);
   const k = width / 300; // 300px 기준 크기 비율

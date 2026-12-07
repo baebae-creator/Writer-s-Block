@@ -26,6 +26,7 @@ import {
 import { colors, fonts, space, type } from '../../../lib/theme';
 
 type Book = {
+  cover_url?: string | null;
   title: string;
   subtitle: string | null;
   logline: string | null;
@@ -81,7 +82,7 @@ export default function Publish() {
       const [{ data: b, error: e }, { data: c }, { data: auth }] = await Promise.all([
         supabase
           .from('books')
-          .select('title,subtitle,logline,one_liner,genre,status,visibility,cover_style,cover_primary,cover_secondary,profiles!books_author_id_fkey(nickname)')
+          .select('title,subtitle,logline,one_liner,genre,status,visibility,cover_style,cover_primary,cover_secondary,cover_url,profiles!books_author_id_fkey(nickname)')
           .eq('id', id)
           .single(),
         supabase.from('chapters').select('no,title,content,author_retention').eq('book_id', id).order('no'),
@@ -171,6 +172,7 @@ export default function Publish() {
           subtitle={book.subtitle ?? undefined}
           author={book.profiles?.nickname}
           style={book.cover_style}
+          photo={book.cover_url}
           primary={book.cover_primary}
           secondary={book.cover_secondary}
           width={96}
