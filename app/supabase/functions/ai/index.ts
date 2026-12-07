@@ -29,7 +29,8 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot' | 'continue_book' | 'plan_toc' | 'write_chapter';
+type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot' | 'continue_book' | 'plan_toc' | 'write_chapter'
+  | 'para_polish' | 'para_expand' | 'para_rewrite' | 'para_continue';
 type BookMetaBody = { title?: string; subtitle?: string; logline?: string };
 type Body = {
   mode: Mode; book_id: string; text?: string; chapter_id?: string; genre?: string;
@@ -38,8 +39,11 @@ type Body = {
   start_chapter?: number; batch_size?: number; direction?: string; total_no?: number;
   outline?: { title: string; summary: string }[]; book_meta?: BookMetaBody;
   chapter_no?: number;
+  // 문단 도구: 고칠 문단 앞에 오는 글(말투·흐름을 잇는 데만 쓴다)
+  context?: string;
 };
-const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book', 'plan_toc', 'write_chapter'];
+const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book', 'plan_toc', 'write_chapter',
+  'para_polish', 'para_expand', 'para_rewrite', 'para_continue'];
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
@@ -100,6 +104,7 @@ Deno.serve(async (req) => {
     if (body.mode === 'continue_book') return json(await continueBook(db, user.id, book, style, body));
     if (body.mode === 'plan_toc') return json(await planToc(db, user.id, book, style, body));
     if (body.mode === 'write_chapter') return json(await writeOneChapter(db, user.id, book, style, body));
+    if (body.mode.startsWith('para_')) return json(await paragraphHelp(db, user.id, book, style, body));
     return json(await writingHelp(db, user.id, book, style, body));
   } catch (e) {
     // 안전 필터로 막힌 경우: 원문을 그대로 붙여 넣지 않고, 왜 막혔는지 분명히 알린다.
@@ -516,7 +521,8 @@ function padOutline(outline: OutlineItem[], count: number, fallback: ChapterRow[
 // 새 작품의 설계도(제목·부제·한 줄 소개·장 제목). 실패하면 null.
 async function planNew(genre: string, count: number, text: string, stylePrompt: string, feedback = '') {
   const unit = unitOf(genre);
-  const maxTokens = Math.min(4000, 700 + count * 90);
+  // 장이 많으면 JSON이 길어져 중간에 잘리곤 했다(잘리면 읽지 못해 규칙 기반 목차로 떨어졌다). 넉넉히 준다.
+  const maxTokens = Math.min(8000, 1200 + count * 160);
   for (let attempt = 0; attempt < 2; attempt++) {
     const user = [
       aiPlanUser(text, genre, stylePrompt),
@@ -532,6 +538,7 @@ async function planNew(genre: string, count: number, text: string, stylePrompt: 
     if (!r) continue;
     const plan = parsePlan(r.text, count, unit);
     if (plan?.chapters?.length) return { plan, model: r.model };
+    console.error('plan parse failed', count, r.text.length, r.text.slice(-120));
   }
   return null;
 }
@@ -979,7 +986,9 @@ async function planToc(db: SupabaseClient, userId: string, book: Book, style: St
       };
       outline = padOutline(p.chapters, total, base.chapters);
     } else {
-      notice = 'AI가 목차를 짜지 못해 기본 구성으로 잡았어요. 제목과 줄거리를 직접 고쳐 주세요.';
+      // 예전에는 여기서 기본 틀 제목 + 적어 준 문장 한 줄씩으로 목차를 채웠다(장마다 문장 하나로 쪼개지는 문제).
+      // 이제는 아무것도 저장하지 않고 솔직하게 알린다. 앱은 '다시 짜기'를 보여 준다.
+      return { error: 'AI가 목차를 짜지 못했어요. 잠시 후 다시 눌러 주세요.', code: 'toc_failed' };
     }
   }
 
@@ -1125,4 +1134,41 @@ async function writeOneChapter(db: SupabaseClient, userId: string, book: Book, s
     ai: 'on',
     notice: wrote.notice,
   };
+}
+
+// ------------------------------------------------------------------ 원고 화면 문단 도구
+// 저자가 고른 문단 하나만 다룬다. 결과는 '바꿔 넣을 문단 하나'(설명·목록·따옴표 없이).
+// 기록은 저자 문장 비율 계산에 들어가도록 para_continue→continue, 나머지→polish로 남긴다.
+async function paragraphHelp(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const text = (body.text ?? '').trim();
+  if (!text) return { error: '고칠 문단이 필요합니다.' };
+  const context = (body.context ?? '').trim().slice(-1500);
+  const task: Record<string, string> = {
+    para_polish: '이 문단의 맞춤법·띄어쓰기·어색한 군더더기만 고친다. 문장 구조·어휘·어미·순서는 그대로 둔다. 길이는 거의 같게.',
+    para_expand: '이 문단을 1.5~2배로 늘린다. 저자가 쓴 사실 안에서 장면(보이는 것·들리는 것·손에 닿는 것)과 그때의 마음을 조금 더 보여 준다. 새 사건·인물·숫자를 지어내지 않는다.',
+    para_rewrite: '이 문단을 같은 뜻, 다른 문장으로 다시 쓴다. 저자의 시점·시제·어미(말투)는 그대로 지킨다. 길이는 비슷하게.',
+    para_continue: '이 문단 바로 다음에 올 한 문단(200~350자)을 쓴다. 앞 문단의 말투·시점·시제를 그대로 잇고, 새 인물·새 사건을 만들지 않는다.',
+  };
+  const fallback = '지금은 AI를 쓸 수 없어요. 잠시 후 다시 눌러 주세요.';
+  const system = [
+    '너는 저자의 글쓰기를 돕는 편집자다. 책을 대신 쓰지 않는다. 맡은 문단 하나만 다룬다.',
+    task[body.mode] ?? task.para_polish,
+    '출력은 결과 문단 하나만. 제목·설명·목록·따옴표·"수정:" 같은 머리말을 붙이지 않는다.',
+    style.instruction,
+  ].join('\n\n');
+  const user = [
+    `장르: ${book.genre}`,
+    context ? `[앞 문단들 — 말투와 흐름을 잇는 데만 쓴다]\n${context}` : '',
+    `[${body.mode === 'para_continue' ? '이 문단 뒤에 이어 쓴다' : '다룰 문단'}]\n${text.slice(0, 3000)}`,
+  ].filter(Boolean).join('\n\n');
+  const allowed = await underLimit(db, userId);
+  if (!allowed) return { output: fallback, generation_id: null, model: 'rule-based', notice: '오늘 AI 사용 한도를 다 썼어요. 내일 다시 쓸 수 있어요.' };
+  const result = await callLLM('premium', system, user, body.mode === 'para_expand' ? 1400 : 900);
+  if (!result) return { output: fallback, generation_id: null, model: 'rule-based', notice: fallback };
+  const output = result.text.replace(/^```[a-z]*\n?|\n?```$/g, '').replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  const generationId = await logGeneration(db, {
+    userId, book, mode: body.mode === 'para_continue' ? 'continue' : 'polish', style, prompt: system,
+    inputText: text, output, model: result.model, chapterId: body.chapter_id,
+  });
+  return { output, generation_id: generationId, model: result.model };
 }

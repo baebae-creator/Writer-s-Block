@@ -48,10 +48,11 @@ def _register() -> None:
 
 
 class ChapterTitle(Paragraph):
-    def __init__(self, text, style, toc_text, level=0):
+    def __init__(self, text, style, toc_text, level=0, toc_label=None):
         super().__init__(text, style)
         self.toc_text = toc_text
         self.toc_level = level
+        self.toc_label = toc_label or toc_text  # 목차에 보일 글(매거진형은 번호를 붙인다)
 
 
 class BookDoc(BaseDocTemplate):
@@ -67,7 +68,7 @@ class BookDoc(BaseDocTemplate):
             if flowable.toc_level == 0:
                 self.current_chapter = flowable.toc_text
                 self.chapter_start_page = self.page
-            self.notify("TOCEntry", (flowable.toc_level, flowable.toc_text, self.page))
+            self.notify("TOCEntry", (flowable.toc_level, flowable.toc_label, self.page))
 
     def afterPage(self):
         if not self.mirror:
@@ -84,8 +85,17 @@ def _inline(text: str) -> str:
 
 
 def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongjo",
-              cover_png: str | None = None, sample_chapters: int | None = None) -> dict:
+              cover_png: str | None = None, sample_chapters: int | None = None, theme: str | None = None) -> dict:
+    """theme: 책 디자인 테마 키(themes.THEMES). 목차 모양·장 시작 쪽·본문 글꼴이 테마를 따른다."""
     _register()
+    from .themes import THEMES
+
+    th = THEMES.get(theme or "")
+    if th:
+        font = th["body"]
+    toc_kind = th["toc"] if th else "essay"
+    opener = th["opener"] if th else "plain"
+    accent = th["accent"] if th and th["accent"] not in ("#111111", "#FFFFFF") else "#8A6A4F"
     from . import store
 
     info = proj["info"]
@@ -125,6 +135,15 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
                                 leftIndent=base_size * 5.5, firstLineIndent=-base_size * 5.5, textColor="#444444", spaceAfter=base_size * 0.3),
         "sc_trans": ParagraphStyle("sc_trans", fontName="Gothic-Bold", fontSize=base_size * 0.9, alignment=2, spaceAfter=base_size * 0.6),
         "tochead": ParagraphStyle("tochead", fontName=bold_font, fontSize=15 * scale, leading=20 * scale, spaceAfter=18 * scale),
+        # 장 시작 쪽 3종(테마): classic 가운데 정렬, modern 큰 번호, minimal 위쪽을 비운다
+        "op_cl_no": ParagraphStyle("op_cl_no", fontName=body_font, fontSize=9 * scale, leading=13 * scale, alignment=TA_CENTER,
+                                   textColor=accent, spaceBefore=40 * scale),
+        "op_cl_title": ParagraphStyle("op_cl_title", fontName=bold_font, fontSize=17 * scale, leading=24 * scale, alignment=TA_CENTER,
+                                      spaceBefore=6 * scale, spaceAfter=26 * scale),
+        "op_mo_no": ParagraphStyle("op_mo_no", fontName="Gothic-Bold", fontSize=44 * scale, leading=46 * scale, textColor="#E2DCD2"),
+        "op_mo_title": ParagraphStyle("op_mo_title", fontName="Gothic-Bold", fontSize=17 * scale, leading=23 * scale,
+                                      spaceBefore=2 * scale, spaceAfter=22 * scale),
+        "op_mi_title": ParagraphStyle("op_mi_title", fontName=body_font, fontSize=14 * scale, leading=20 * scale, spaceAfter=10 * scale),
     }
 
     # 여백(mm): 안쪽(제본), 바깥, 위, 아래
@@ -198,7 +217,18 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
         ParagraphStyle("toc1", fontName=body_font, fontSize=9 * scale, leading=14 * scale, leftIndent=10 * scale, firstLineIndent=0),
     ]
     toc.dotsMinLevel = 0
-    story += [Paragraph("차례", S["tochead"]), toc, NextPageTemplate("body_odd"), PageBreak()]
+    toc_head = Paragraph("차례", S["tochead"])
+    if toc_kind == "essay" and th:
+        toc_head = Paragraph("차&nbsp;&nbsp;례", ParagraphStyle("tochead_e", parent=S["tochead"], alignment=TA_CENTER, spaceAfter=26 * scale))
+    elif toc_kind == "poetry":
+        toc.dotsMinLevel = 9  # 점선 없이 제목만, 넓은 행간
+        toc.levelStyles[0] = ParagraphStyle("toc0p", fontName=body_font, fontSize=10 * scale, leading=22 * scale)
+        toc_head = Spacer(1, fh * 0.18)
+    elif toc_kind == "magazine":
+        toc.dotsMinLevel = 9
+        toc.levelStyles[0] = ParagraphStyle("toc0m", fontName="Gothic-Bold", fontSize=10.5 * scale, leading=22 * scale)
+        toc_head = Paragraph("CONTENTS", ParagraphStyle("tochead_m", fontName="Gothic-Bold", fontSize=20 * scale, leading=26 * scale, spaceAfter=20 * scale))
+    story += [toc_head, toc, NextPageTemplate("body_odd"), PageBreak()]
 
     chapters = store.ordered_chapters(proj)
     if sample_chapters:
@@ -210,8 +240,23 @@ def build_pdf(proj: dict, out_path: Path, trim: str = "a5", font: str = "myeongj
         # 장 번호는 원고에 건너뛴 번호가 있어도 1, 2, 3…으로 다시 매긴다(간격이 들쭉날쭉해지지 않게).
         no = idx + 1
         title = ch.get("title") or f"{no}{unit}"
-        story.append(Paragraph(f"{no}{unit}" if genre not in ("children",) else "&nbsp;", S["chapno"]))
-        story.append(ChapterTitle(_inline(title), S["chapter"], title, 0))
+        roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"]
+        label = (f"{no:02d}   {title}" if toc_kind == "magazine"
+                 else f"{roman[no - 1]}. {title}" if (toc_kind == "essay" and th and no <= 10) else title)
+        if opener == "classic":
+            story.append(Paragraph(f"제 {no} {unit}", S["op_cl_no"]))
+            story.append(ChapterTitle(_inline(title), S["op_cl_title"], title, 0, label))
+        elif opener == "modern":
+            story.append(Paragraph(f"{no:02d}", S["op_mo_no"]))
+            story.append(ChapterTitle(_inline(title), S["op_mo_title"], title, 0, label))
+        elif opener == "minimal":
+            story.append(Spacer(1, fh * 0.28))
+            story.append(ChapterTitle(_inline(title), S["op_mi_title"], title, 0, label))
+            story.append(Paragraph("—", S["chapno"]))
+            story.append(Spacer(1, 10 * scale))
+        else:
+            story.append(Paragraph(f"{no}{unit}" if genre not in ("children",) else "&nbsp;", S["chapno"]))
+            story.append(ChapterTitle(_inline(title), S["chapter"], title, 0))
         story += _content_flowables(ch.get("content", ""), genre, S)
 
     if info.get("author_bio"):

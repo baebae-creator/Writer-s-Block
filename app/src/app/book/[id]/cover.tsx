@@ -1,66 +1,64 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { BookCover } from '../../../components/BookCover';
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { BookStepBar } from '../../../components/BookStepBar';
-import { Button, Chip, ErrorText, Field, Loading, Screen } from '../../../components/ui';
-import { GENRE_DATA, type CoverStyle } from '../../../lib/genreData';
+import { OpenerPreview, TocPreview } from '../../../components/PagePreview';
+import { ThemeCover } from '../../../components/ThemeCover';
+import { Button, ErrorText, Field, Loading, Screen } from '../../../components/ui';
+import { suggestTheme, themeOf, THEMES, type ThemeKey } from '../../../lib/bookThemes';
 import { supabase } from '../../../lib/supabase';
-import { colors, radius, space, type } from '../../../lib/theme';
+import { colors, fonts, radius, space, type } from '../../../lib/theme';
 
-const STYLE_NAME: Record<CoverStyle, string> = {
-  minimal: '여백',
-  classic: '클래식',
-  bold: '굵게',
-  poetry: '세로쓰기',
-  gradient: '그라데이션',
-};
+type Chapter = { no: number; title: string; content: string };
+type Tab = 'cover' | 'toc' | 'body';
 
-// 엮기(②) — 표지. 출판 MCP와 같은 5가지 스타일과 장르별 색 조합을 미리 보며 고른다.
+// 엮기(②) — 책 디자인. 원고를 읽고 12가지 테마 중 하나를 추천하고,
+// 표지·목차·본문 첫 쪽을 한 세트로 미리 보며 바꾼다. 고른 테마가 PDF·EPUB에도 그대로 쓰인다.
 export default function Cover() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const [genre, setGenre] = useState<string | null>(null);
   const [author, setAuthor] = useState('');
   const [title, setTitle] = useState('');
   const [subtitle, setSubtitle] = useState('');
-  const [style, setStyle] = useState<CoverStyle>('minimal');
-  const [pair, setPair] = useState<[string, string]>(['#F4EFE6', '#2E3A3F']);
+  const [chapters, setChapters] = useState<Chapter[]>([]);
+  const [theme, setTheme] = useState<ThemeKey>('line_art');
+  const [recommended, setRecommended] = useState<ThemeKey>('line_art');
+  const [tab, setTab] = useState<Tab>('cover');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
-      const { data: b, error: e } = await supabase
-        .from('books')
-        .select('genre,title,subtitle,cover_style,cover_primary,cover_secondary,author_id,profiles!books_author_id_fkey(nickname)')
-        .eq('id', id)
-        .single();
+      const [{ data: b, error: e }, { data: cs }] = await Promise.all([
+        supabase
+          .from('books')
+          .select('genre,title,subtitle,logline,cover_style,profiles!books_author_id_fkey(nickname)')
+          .eq('id', id)
+          .single(),
+        supabase.from('chapters').select('no,title,content').eq('book_id', id).order('no'),
+      ]);
       if (e || !b) return setError(e?.message ?? '책을 찾을 수 없습니다.');
       const prof = b.profiles as unknown as { nickname: string } | null;
+      const list = ((cs ?? []) as Chapter[]).filter((c) => c.content.trim());
+      const rec = suggestTheme(b.genre, [b.title, b.logline ?? '', ...list.map((c) => c.content)].join('\n'));
       setGenre(b.genre);
       setTitle(b.title);
       setSubtitle(b.subtitle ?? '');
       setAuthor(prof?.nickname ?? '');
-      const known = (Object.keys(STYLE_NAME) as CoverStyle[]).includes(b.cover_style as CoverStyle);
-      setStyle(known && b.cover_style !== 'minimal' ? (b.cover_style as CoverStyle) : GENRE_DATA.defaultCover[b.genre] ?? 'minimal');
-      // 저장된 색이 기본값이면 장르 첫 색 조합으로 시작
-      const p = GENRE_DATA.palettes[b.genre]?.[0];
-      setPair(b.cover_primary && b.cover_primary !== '#F4EFE6' ? [b.cover_primary, b.cover_secondary] : p ?? ['#F4EFE6', '#2E3A3F']);
+      setChapters(list);
+      setRecommended(rec);
+      setTheme(themeOf(b.cover_style) ? (b.cover_style as ThemeKey) : rec);
     })();
   }, [id]);
+
+  const t = useMemo(() => themeOf(theme)!, [theme]);
 
   const save = async () => {
     if (!title.trim()) return setError('제목을 적어 주세요.');
     setBusy(true);
     const { error: e } = await supabase
       .from('books')
-      .update({
-        title: title.trim(),
-        subtitle: subtitle.trim(),
-        cover_style: style,
-        cover_primary: pair[0],
-        cover_secondary: pair[1],
-      })
+      .update({ title: title.trim(), subtitle: subtitle.trim(), cover_style: theme, cover_primary: t.bg, cover_secondary: t.fg })
       .eq('id', id);
     setBusy(false);
     if (e) return setError(e.message);
@@ -69,57 +67,83 @@ export default function Cover() {
 
   if (!genre) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
 
+  const PREVIEW = 220;
   return (
     <Screen>
       <BookStepBar bookId={String(id)} active="weave" />
+      <Text style={type.small}>
+        원고를 읽고 <Text style={{ fontFamily: fonts.sansBold, color: colors.ink }}>{themeOf(recommended)?.name}</Text> 테마를 골랐어요. 아래에서 바꿔 보세요.
+      </Text>
 
-      <View style={{ alignItems: 'center', marginBottom: space.lg }}>
-        <BookCover title={title || '제목'} subtitle={subtitle} author={author} style={style} primary={pair[0]} secondary={pair[1]} width={200} />
+      <View accessibilityRole="tablist" style={{ flexDirection: 'row', backgroundColor: '#EFE7DA', borderRadius: radius.md, padding: 4, marginTop: space.md }}>
+        {(
+          [
+            ['cover', '표지'],
+            ['toc', '목차'],
+            ['body', '본문 첫 쪽'],
+          ] as [Tab, string][]
+        ).map(([key, label]) => {
+          const on = key === tab;
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: on }}
+              onPress={() => setTab(key)}
+              style={{ flex: 1, height: 40, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: on ? colors.white : 'transparent' }}
+            >
+              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: on ? colors.ink : colors.muted }}>{label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
 
-      <Field label="제목" value={title} onChangeText={setTitle} maxLength={40} />
-      <Field label="부제 (선택)" value={subtitle} onChangeText={setSubtitle} maxLength={40} />
-
-      <Text style={[type.label, { marginBottom: space.sm }]}>스타일</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.sm }}>
-        {(Object.keys(STYLE_NAME) as CoverStyle[]).map((k) => (
-          <Chip key={k} label={STYLE_NAME[k]} selected={style === k} onPress={() => setStyle(k)} />
-        ))}
+      <View style={{ alignItems: 'center', marginVertical: space.lg }}>
+        <View style={{ shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 14, shadowOffset: { width: 0, height: 8 }, elevation: 6 }}>
+          {tab === 'cover' ? (
+            <ThemeCover theme={theme} title={title || '제목'} subtitle={subtitle} author={author} width={PREVIEW} />
+          ) : tab === 'toc' ? (
+            <TocPreview theme={t} chapters={chapters} width={PREVIEW} />
+          ) : (
+            <OpenerPreview theme={t} chapter={chapters[0]} width={PREVIEW} />
+          )}
+        </View>
+        <Text style={[type.label, { marginTop: space.md }]}>{t.name}</Text>
+        <Text style={[type.small, { textAlign: 'center' }]}>{t.fit} · {t.rule}</Text>
       </View>
-      <Text style={[type.small, { marginBottom: space.md }]}>{GENRE_DATA.coverStyles[style]}</Text>
 
-      <Text style={[type.label, { marginBottom: space.sm }]}>색 조합</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginBottom: space.lg }}>
-        {Object.values(GENRE_DATA.palettes)
-          .flat()
-          .filter((p, i, all) => all.findIndex((q) => q[0] === p[0] && q[1] === p[1]) === i)
-          .map(([a, b]) => {
-            const on = pair[0] === a && pair[1] === b;
-            return (
-              <Pressable
-                key={a + b}
-                onPress={() => setPair([a, b])}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: on }}
-                style={{
-                  flexDirection: 'row',
-                  borderRadius: radius.sm,
-                  overflow: 'hidden',
-                  marginRight: space.sm,
-                  marginBottom: space.sm,
-                  borderWidth: on ? 2 : 1,
-                  borderColor: on ? colors.accent : colors.line,
-                }}
-              >
-                <View style={{ width: 22, height: 30, backgroundColor: a }} />
-                <View style={{ width: 22, height: 30, backgroundColor: b }} />
-              </Pressable>
-            );
-          })}
+      <Text style={[type.label, { marginBottom: space.sm }]}>테마 12종</Text>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: space.sm, paddingBottom: space.sm }}>
+        {THEMES.map((th) => {
+          const on = th.key === theme;
+          return (
+            <Pressable
+              key={th.key}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: on }}
+              accessibilityLabel={th.name}
+              onPress={() => setTheme(th.key)}
+              style={{ alignItems: 'center', width: 78 }}
+            >
+              <View style={{ borderWidth: on ? 2 : 0, borderColor: colors.accent, borderRadius: 6, padding: on ? 2 : 4 }}>
+                <ThemeCover theme={th.key} title={title || '제목'} width={66} />
+              </View>
+              <Text numberOfLines={2} style={{ marginTop: 4, fontFamily: on ? fonts.sansBold : fonts.sans, fontSize: 11, lineHeight: 14, color: on ? colors.ink : colors.muted, textAlign: 'center' }}>
+                {th.key === recommended ? '추천 · ' : ''}
+                {th.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
+
+      <View style={{ marginTop: space.md }}>
+        <Field label="제목" value={title} onChangeText={setTitle} maxLength={40} />
+        <Field label={t.key === 'photo_year' ? '연도 (예: 1958 — 2026)' : '부제 (선택)'} value={subtitle} onChangeText={setSubtitle} maxLength={40} />
       </View>
 
       <ErrorText message={error} />
-      <Button label="표지 저장하고 내보내기 →" onPress={save} loading={busy} />
+      <Button label="이 디자인으로 내보내기 →" onPress={save} loading={busy} />
     </Screen>
   );
 }

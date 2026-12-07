@@ -7,7 +7,7 @@ import { colors, fonts, space } from '../lib/theme';
 export type BookStep = 'write' | 'weave' | 'export';
 
 const STEPS: { key: BookStep; no: string; label: string; path: string }[] = [
-  { key: 'write', no: '①', label: '쓰기', path: '/book/[id]/toc' },
+  { key: 'write', no: '①', label: '쓰기', path: '/book/[id]' },
   { key: 'weave', no: '②', label: '엮기', path: '/book/[id]/cover' },
   { key: 'export', no: '③', label: '내보내기', path: '/book/[id]/publish' },
 ];

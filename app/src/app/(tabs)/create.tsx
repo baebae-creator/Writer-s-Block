@@ -5,7 +5,7 @@ import ContinueSheet from '../../components/ContinueSheet';
 import { ErrorText, Screen } from '../../components/ui';
 import { isAiLimitError, isSafetyBlockedError, planToc, writeNewBook, type WriteProgress } from '../../lib/ai';
 import { useAuth } from '../../lib/auth';
-import { countObject, countPhrase, lengthGroups, type LengthKey } from '../../lib/lengths';
+import { autoCount, countObject } from '../../lib/lengths';
 import { GENRES, type GenreKey } from '../../lib/genres';
 import { composeStylePrompt, stylePresetsFor } from '../../lib/stylePresets';
 import { supabase } from '../../lib/supabase';
@@ -74,12 +74,9 @@ export default function Create() {
   const { session } = useAuth();
   const [mode, setMode] = useState<'new' | 'continue'>('new');
   const [genre, setGenre] = useState<GenreKey>('essay');
-  const [groupKey, setGroupKey] = useState<LengthKey>('mid');
-  const [count, setCount] = useState(4);
   const [styleText, setStyleText] = useState('');
   const [picks, setPicks] = useState<string[]>([]);
   const [styleOpen, setStyleOpen] = useState(false);
-  const [planFirst, setPlanFirst] = useState(false);
   const [busyKind, setBusyKind] = useState<'write' | 'toc'>('write');
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,8 +91,8 @@ export default function Create() {
 
   const lyrics = genre === 'lyrics';
   const poetry = genre === 'poetry';
-  const groups = lengthGroups(genre);
-  const group = groups.find((g) => g.key === groupKey) ?? groups[0];
+  // 장수는 묻지 않는다. 적은 글의 길이와 장르로 시작 분량을 정하고, 원고 화면에서 늘리거나 나눈다.
+  const count = autoCount(genre, text);
   // 장르마다 부르는 단위가 다르다: 가사는 파트, 시는 편, 나머지는 장.
   const countObjectText = countObject(genre, count);
   const sampleList = lyrics ? [SAMPLES[3], ...SAMPLES.slice(0, 2)] : poetry ? [SAMPLES[4], ...SAMPLES.slice(0, 2)] : SAMPLES;
@@ -105,10 +102,8 @@ export default function Create() {
     [picks, presets],
   );
   const stylePrompt = composeStylePrompt(pickedTexts, styleText);
-  // 긴 글(4장 이상)은 목차부터 짜고 1장씩 쓰는 것이 기본이다. 1~2장은 그냥 한 번에 쓴다.
-  const longEnough = count >= 4;
-  // 목차 먼저는 장편(단행본 150장+)에서만 고르는 선택지다. 기본은 바로 만들기(툭 툭).
-  const willPlanToc = longEnough && planFirst;
+  // 목차 먼저 짜기는 없앴다(장마다 목차로 쪼개지는 문제). 원고를 한 흐름으로 만든 뒤 장 나누기를 제안한다.
+  const willPlanToc = false;
   const unit = lyrics ? '파트' : poetry ? '편' : '장';
 
   // 접힌 문체 줄에 보일 한 줄 요약: "담담한 수필 + 1인칭 · 직접 지시"
@@ -135,19 +130,7 @@ export default function Create() {
     return () => clearInterval(timer);
   }, [busy, steps.length]);
 
-  // 가사는 '길게(20파트)'가 없다. 장르를 바꿔 지금 고른 묶음이 사라지면 중간으로 옮긴다.
-  useEffect(() => {
-    const available = lengthGroups(genre);
-    // 장르를 바꾸면 문체 칩 목록이 달라진다. 다른 장르의 칩은 지운다.
-    setPicks((prev) => prev.filter((key) => stylePresetsFor(genre).some((p) => p.key === key)));
-    if (!available.some((g) => g.key === groupKey)) {
-      setGroupKey('mid');
-      setCount(4);
-    } else {
-      const g = available.find((x) => x.key === groupKey);
-      if (g && !g.counts.includes(count)) setCount(g.counts[0]);
-    }
-  }, [genre]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 장르를 바꾸면 문체 칩 목록이 달라진다. 다른 장르의 칩은 쓸 때 걸러진다(pickedTexts·styleSummary).
 
   const genreNames = useMemo(() => ONESHOT_GENRES.map((key) => GENRES.find((g) => g.key === key) ?? { key, name: key, hint: '' }), []);
 
@@ -179,13 +162,6 @@ export default function Create() {
   useEffect(() => {
     if (mode === 'continue' && books === null) loadShelf();
   }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const pickGroup = (key: LengthKey) => {
-    const g = groups.find((x) => x.key === key);
-    if (!g) return;
-    setGroupKey(key);
-    if (!g.counts.includes(count)) setCount(g.counts[0]);
-  };
 
   const make = async () => {
     if (busy) return;
@@ -279,7 +255,7 @@ export default function Create() {
 
       setStyleText('');
       setPicks([]);
-      router.replace({ pathname: '/read/[id]/[no]', params: { id: book.id, no: '1' } });
+      router.replace({ pathname: '/book/[id]', params: { id: book.id } });
     } catch (e) {
       setBusy(false);
       // 안전 정책·AI 한도로 아무 글도 못 썼으면 연 빈 책을 지워 바로 다시 시도할 수 있게 한다.
@@ -329,7 +305,41 @@ export default function Create() {
       return;
     }
     setText('');
-    router.push({ pathname: '/book/[id]/style', params: { id: data.id } });
+    router.push({ pathname: '/book/[id]/interview', params: { id: data.id } });
+  };
+
+  // 내가 직접 쓰기: 적은 글을 1장 본문으로 두고 원고 화면에서 바로 이어 쓴다(AI 없이).
+  const startBlank = async () => {
+    const raw = text.trim();
+    let current;
+    try {
+      current = await ensureSession();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '지금은 시작할 수 없어요.');
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    const { data, error: e } = await supabase
+      .from('books')
+      .insert({
+        author_id: current.user.id,
+        title: raw ? shortTitle(raw) : '제목 없는 원고',
+        genre,
+        one_liner: raw.slice(0, 200) || '직접 쓰는 원고',
+        assist_level: 'coach',
+      })
+      .select('id')
+      .single();
+    if (e || !data) {
+      setBusy(false);
+      setError(e?.message ?? '책을 열지 못했어요.');
+      return;
+    }
+    await supabase.from('chapters').insert({ book_id: data.id, no: 1, title: '1장', content: raw, source: 'author' });
+    setBusy(false);
+    setText('');
+    router.push({ pathname: '/book/[id]', params: { id: data.id } });
   };
 
   if (busy) {
@@ -345,7 +355,7 @@ export default function Create() {
           <Text style={[type.small, { marginTop: space.xs, marginBottom: space.lg, textAlign: 'center' }]}>
             {busyKind === 'toc'
               ? `${GENRES.find((g) => g.key === genre)?.name ?? ''} ${count}${unit} · 제목과 줄거리만 먼저`
-              : `${count}${unit} 가운데 ${done}${unit} · ${group.label} 분량`}
+              : `${count}${unit} 가운데 ${done}${unit}`}
           </Text>
           <View style={{ alignSelf: 'stretch', marginBottom: space.lg }}>
             <View style={{ height: 6, borderRadius: 3, backgroundColor: colors.line, overflow: 'hidden' }}>
@@ -607,103 +617,9 @@ export default function Create() {
             </View>
           ) : null}
 
-          {/* 분량 — 3개를 한 줄에, 고른 묶음 안에서 장수를 한 번 더 고른다 */}
-          <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.xs }}>
-            {groups.map((g) => {
-              const on = g.key === groupKey;
-              const span =
-                g.counts.length > 1
-                  ? `${g.counts[0]}·${g.counts[g.counts.length - 1]}${unit}`
-                  : `${g.counts[0]}${unit}`;
-              return (
-                <Pressable
-                  key={g.key}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: on }}
-                  onPress={() => pickGroup(g.key)}
-                  style={{
-                    flex: 1,
-                    minHeight: 62,
-                    paddingVertical: 10,
-                    borderRadius: radius.md,
-                    borderWidth: 1,
-                    borderColor: on ? colors.ink : colors.line,
-                    backgroundColor: on ? colors.ink : colors.white,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 3,
-                  }}
-                >
-                  <Text style={{ fontFamily: fonts.sansBold, fontSize: 14, lineHeight: 19, color: on ? colors.white : colors.ink }}>{g.label}</Text>
-                  <Text style={{ fontFamily: fonts.sans, fontSize: 11, lineHeight: 16, color: on ? colors.line : colors.muted }}>{span}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.sm, marginBottom: space.md }}>
-            <View style={{ flexDirection: 'row', gap: 6, flex: 1 }}>
-              {group.counts.length > 1 ? (
-                group.counts.map((n) => {
-                  const on = n === count;
-                  return (
-                    <Pressable
-                      key={n}
-                      accessibilityRole="button"
-                      accessibilityState={{ selected: on }}
-                      onPress={() => setCount(n)}
-                      style={{
-                        paddingHorizontal: space.md,
-                        height: 32,
-                        borderRadius: radius.pill,
-                        borderWidth: 1,
-                        borderColor: on ? colors.accent : colors.line,
-                        backgroundColor: on ? colors.tint : colors.white,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      <Text style={{ fontFamily: fonts.sansBold, fontSize: 12, color: on ? colors.accent : colors.ink }}>
-                        {countPhrase(genre, n)}
-                      </Text>
-                    </Pressable>
-                  );
-                })
-              ) : (
-                <Text style={[type.small]}>{countPhrase(genre, count)} 한 권</Text>
-              )}
-            </View>
-            {longEnough ? (
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: planFirst }}
-                onPress={() => setPlanFirst((v) => !v)}
-                style={{
-                  height: 32,
-                  paddingHorizontal: space.md,
-                  borderRadius: radius.pill,
-                  borderWidth: 1,
-                  borderColor: planFirst ? colors.accent : colors.line,
-                  backgroundColor: planFirst ? colors.tint : colors.white,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: planFirst ? colors.accent : colors.muted }}>
-                  {planFirst ? '✓ ' : ''}목차 먼저 (장편)
-                </Text>
-              </Pressable>
-            ) : null}
-          </View>
-
-          {/* 목차 먼저는 장편에서만 — 기본은 바로 만들기 */}
-          {longEnough ? (
-            <Text style={[type.small, { marginTop: -space.xs, marginBottom: space.md }]}>
-              {planFirst
-                ? '제목·줄거리 목차를 먼저 짜고, 장은 나중에 한 장씩 씁니다.'
-                : '바로 만들기가 기본이에요. 단행본처럼 아주 길게(150장 이상) 쓸 때만 목차 먼저를 켜세요.'}
-            </Text>
-          ) : null}
+          <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+            장수는 정하지 않아요. 글 길이에 맞춰 {count}{unit}로 시작하고, 원고 화면에서 늘리거나 나눌 수 있어요.
+          </Text>
 
           {/* 내 글 — 화면 가운데의 큰 입력칸 */}
           <View
@@ -793,7 +709,12 @@ export default function Create() {
 
           {!lyrics ? (
             <Pressable accessibilityRole="button" onPress={startStepByStep} style={{ paddingVertical: space.md }}>
-              <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>단계별로 인터뷰하며 쓰기</Text>
+              <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>대화로 이야기 꺼내기 (질문에 답하면 그대로 원고)</Text>
+            </Pressable>
+          ) : null}
+          {!lyrics ? (
+            <Pressable accessibilityRole="button" onPress={startBlank} style={{ paddingBottom: space.md }}>
+              <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>AI 없이 내가 직접 쓰기</Text>
             </Pressable>
           ) : null}
         </View>
@@ -809,7 +730,7 @@ export default function Create() {
           onClose={() => setSheetBook(null)}
           onDone={(no) => {
             setSheetBook(null);
-            router.replace({ pathname: '/read/[id]/[no]', params: { id: sheetBook.id, no: String(no) } });
+            router.replace({ pathname: '/book/[id]', params: { id: sheetBook.id } });
           }}
         />
       ) : null}

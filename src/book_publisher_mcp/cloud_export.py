@@ -151,14 +151,26 @@ def _export_book_body(jwt: str, book_id: str, formats: list[str], trim: str, uid
     if not proj["chapters"]:
         raise ExportError("쓴 장이 없습니다. 한 장 이상 쓴 뒤 다시 시도해 주세요.")
 
-    style = book.get("cover_style") or cover.DEFAULT_STYLE.get(book["genre"], "minimal")
-    if style not in cover.STYLES or style == "photo":
+    from . import themes
+
+    style = book.get("cover_style") or ""
+    theme = style if style in themes.THEMES else None
+    if not theme and style not in cover.STYLES:
+        # 표지를 고르지 않은 책: 원고를 읽고 테마 12종 가운데 하나를 고른다(앱의 추천과 같은 규칙).
+        text = "\n".join([proj["info"].get("title", "")] + [c.get("content", "") for c in proj["chapters"].values()])
+        theme = themes.suggest(book["genre"], text)
+        style = theme
+    if not theme and style == "photo":
         style = cover.DEFAULT_STYLE.get(book["genre"], "minimal")
     colors = (book.get("cover_primary") or "#F4EFE6", book.get("cover_secondary") or "#2E3A3F")
 
     out = Path(tempfile.mkdtemp(prefix="gs-export-"))
     cover_path = out / "cover.png"
-    cover.render_front(proj["info"], style, colors, (1600, 2400)).save(cover_path)
+    if theme:
+        custom = colors if colors[0] != "#F4EFE6" else None
+        themes.render_front(proj["info"], theme, (1600, 2400), custom).save(cover_path)
+    else:
+        cover.render_front(proj["info"], style, colors, (1600, 2400)).save(cover_path)
 
     folder = f"{uid}/{book_id}"
     files: dict[str, dict] = {}
@@ -167,7 +179,7 @@ def _export_book_body(jwt: str, book_id: str, formats: list[str], trim: str, uid
         files["cover"] = {"url": signed_url(jwt, f"{folder}/cover.png"), "name": "cover.png"}
     if "pdf" in formats:
         pdf_path = out / f"book_{trim}.pdf"
-        r = build_pdf(proj, pdf_path, trim, "myeongjo", str(cover_path) if trim == "ebook" else None)
+        r = build_pdf(proj, pdf_path, trim, "myeongjo", str(cover_path) if trim == "ebook" else None, theme=theme)
         upload(jwt, f"{folder}/{pdf_path.name}", pdf_path.read_bytes(), "application/pdf")
         files["pdf"] = {"url": signed_url(jwt, f"{folder}/{pdf_path.name}"), "name": pdf_path.name, "pages": r["pages"]}
     if "epub" in formats:

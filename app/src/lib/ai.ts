@@ -59,6 +59,13 @@ export const nextInterviewStep = (bookId: string) =>
 export const writingHelp = (bookId: string, mode: 'coach' | 'continue' | 'polish', text: string, chapterId?: string) =>
   call<WritingHelp>({ mode, book_id: bookId, text, chapter_id: chapterId });
 
+// 원고 화면의 문단 도구. 결과는 '바꿔 넣을 문단 하나'만 돌아온다(목록·설명 없이).
+// para_polish 다듬기, para_expand 늘리기, para_rewrite 다시 쓰기, para_continue 이어 쓰기(다음 문단 하나).
+export type ParagraphAction = 'para_polish' | 'para_expand' | 'para_rewrite' | 'para_continue';
+
+export const paragraphHelp = (bookId: string, action: ParagraphAction, text: string, chapterId: string, context = '') =>
+  call<WritingHelp>({ mode: action, book_id: bookId, text, chapter_id: chapterId, context });
+
 export type DraftCard = { type: MaterialType; title: string; content: string; tags: string[]; source: string };
 
 export const extractMaterials = (bookId: string) =>

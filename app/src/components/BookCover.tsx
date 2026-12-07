@@ -1,6 +1,8 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { Platform, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import { themeOf, type ThemeKey } from '../lib/bookThemes';
 import type { CoverStyle } from '../lib/genreData';
+import { ThemeCover } from './ThemeCover';
 import { fonts } from '../lib/theme';
 
 // 앱 안에서 그리는 표지. 출판 MCP(cover.py)의 스타일 5종과 같은 규칙을 따른다(사진 표지는 다음 단계).
@@ -13,13 +15,19 @@ export type CoverProps = {
   title: string;
   subtitle?: string;
   author?: string;
-  style: CoverStyle;
+  style: CoverStyle | ThemeKey | string;
   primary: string;
   secondary: string;
   width: number;
 };
 
 export function BookCover({ title, subtitle, author, style, primary, secondary, width }: CoverProps) {
+  // 새 테마 12종이면 테마 표지로 그린다(색은 저장된 값, 없으면 테마 기본값).
+  const theme = themeOf(style);
+  if (theme) {
+    const custom = primary && secondary && primary !== '#F4EFE6' ? ([primary, secondary] as [string, string]) : undefined;
+    return <ThemeCover theme={theme.key} title={title} subtitle={subtitle} author={author} width={width} colors={custom} />;
+  }
   const height = Math.round(width * 1.5);
   const k = width / 300; // 300px 기준 크기 비율
   const small = width < 120;

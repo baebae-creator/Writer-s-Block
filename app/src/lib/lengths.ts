@@ -38,3 +38,14 @@ export const lengthSummary = (genre: string, count: number) => {
   const unit = unitOf(genre);
   return genre === 'poetry' ? `시 ${count}편` : `${count}${unit}`;
 };
+
+// 새 흐름: 장수를 묻지 않는다. 적은 글의 길이로 시작 분량을 정한다(나중에 원고 화면에서 늘리고 나눈다).
+// 짧은 메모 한 줄을 20장으로 쪼개는 일이 없게, 시작은 3~5장 안에서만 고른다.
+export const autoCount = (genre: string, text: string) => {
+  if (genre === 'lyrics') return 4;
+  if (genre === 'poetry') return 5;
+  const n = text.replace(/\s/g, '').length;
+  if (n < 200) return 3;
+  if (n < 800) return 4;
+  return 5;
+};
