@@ -4,6 +4,11 @@
 가격·상품 id는 `src/lib/pricing.ts` 한 곳에서 만든다(`PRODUCT`). 웹훅의 단건 상품 id는
 `supabase/functions/revenuecat-webhook`의 `BOOK_EXPORT_PRODUCT`와 같아야 한다(접두사 `glow_book_export_`로도 판별한다).
 
+## 0. 현재 상태 (2026-12-07)
+
+- Play Console에 상품이 **아직 0개**다. 서비스 계정으로 생성을 시도했지만 개발자 계정에 **결제 프로필(판매자 등록)이 없어** 400으로 막혔다. 결제 프로필 등록 후 `scratch/glow_create_products.py`를 실행하면 두 상품이 만들어진다.
+- RevenueCat 계정/프로젝트와 공개 SDK 키(`EXPO_PUBLIC_RC_ANDROID_KEY` 등)가 아직 없다. 그때까지 앱은 "결제 준비 중"으로 표시된다.
+
 ## 1. 상품 (2026-12-07 확정가)
 
 | 상품 id | 유형 | 이름(Play) | 가격 | 설명(Play) |
