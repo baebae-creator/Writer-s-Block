@@ -12,6 +12,7 @@
 //   AI_CHEAP_MODEL        기본 claude-haiku-5-5  (인터뷰 꼬리 질문, 소재 카드 뽑기)
 //   AI_PREMIUM_MODEL      기본 claude-sonnet-5-5 (코치·이어쓰기·다듬기·한 방 생성)
 //   AI_GEMINI_MODEL       기본 gemini-3.5-flash-lite (Gemini로 쓸 때)
+//   AI_GEMINI_PRO_MODEL   기본 gemini-pro-latest (글맛이 중요한 본문·문단 도구. 한도는 app_settings가 정한다)
 //   AI_DAILY_LIMIT        사용자당 하루 AI 호출 수, 기본 60 (운영은 400 — 남용 방지용)
 // 입력 데이터로 학습하지 않는 API 조건의 모델만 쓴다(무료 체험 등급처럼 학습에 쓰는 모델은 쓰지 않는다).
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
@@ -19,7 +20,7 @@ import { stagesFor, type Question } from './interviewBank.ts';
 import {
   aiChapterSystem, aiChapterUser, aiContinueChapterSystem, aiContinueChapterUser,
   aiContinuePlanSystem, aiContinuePlanUser, aiPlanSystem, aiPlanUser,
-  aiToneSystem, aiToneUser,
+  aiToneSystem, aiToneUser, aiReviseSystem, aiReviseUser, clicheHits, CRAFT,
   cleanChapter, composeDraft, outlineFromText, parsePlan, type Draft,
 } from './oneShot.ts';
 
@@ -48,6 +49,7 @@ const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', '
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
 const GEMINI_MODEL = Deno.env.get('AI_GEMINI_MODEL') ?? 'gemini-3.5-flash-lite';
+const GEMINI_PRO = Deno.env.get('AI_GEMINI_PRO_MODEL') ?? 'gemini-pro-latest';
 const DAILY_LIMIT = Number(Deno.env.get('AI_DAILY_LIMIT') ?? '60');
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 const GEMINI_KEY = Deno.env.get('GEMINI_API_KEY');
@@ -191,6 +193,31 @@ async function underLimit(db: SupabaseClient, userId: string): Promise<boolean> 
   return (count ?? 0) < DAILY_LIMIT;
 }
 
+// 글맛 좋은 모델(Pro)을 쓸 수 있는가. app_settings로 운영 중에 바꾼다(코드 배포 없이).
+//   ai_premium_mode: 'all'(출시 전 시험: 모두) | 'subscribers'(구독자만) | 'off'
+//   ai_premium_monthly_chapters(기본 30) · ai_premium_monthly_paragraphs(기본 100): 한 사람의 한 달 Pro 사용량
+// 한도를 넘거나 대상이 아니면 가벼운 모델로 쓴다(글쓰기는 멈추지 않는다).
+async function proAllowed(db: SupabaseClient, userId: string, kind: 'chapter' | 'paragraph', need = 1): Promise<boolean> {
+  if (!GEMINI_KEY || ANTHROPIC_KEY) return false;
+  const { data: rows } = await db.from('app_settings').select('key,value')
+    .in('key', ['ai_premium_mode', 'ai_premium_monthly_chapters', 'ai_premium_monthly_paragraphs']);
+  const get = (k: string) => (rows ?? []).find((r: { key: string }) => r.key === k)?.value;
+  const mode = String(get('ai_premium_mode') ?? 'subscribers');
+  if (mode === 'off') return false;
+  if (mode !== 'all') {
+    const { data: access } = await db.rpc('reading_access');
+    if (!(access as { subscribed?: boolean } | null)?.subscribed) return false;
+  }
+  const cap = Number(get(kind === 'chapter' ? 'ai_premium_monthly_chapters' : 'ai_premium_monthly_paragraphs') ?? (kind === 'chapter' ? 30 : 100));
+  const start = new Date();
+  start.setUTCDate(1);
+  start.setUTCHours(0, 0, 0, 0);
+  const { count } = await db.from('ai_generations').select('id', { count: 'exact', head: true })
+    .eq('user_id', userId).eq('model', GEMINI_PRO).gte('created_at', start.toISOString())
+    .in('mode', kind === 'chapter' ? ['draft'] : ['polish', 'continue']);
+  return (count ?? 0) + need <= cap;
+}
+
 async function callModel(model: string, system: string, user: string, maxTokens: number): Promise<string | null> {
   if (!ANTHROPIC_KEY) return null;
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -279,12 +306,18 @@ async function callGemini(model: string, system: string, user: string, maxTokens
 
 // 키가 있는 제공자를 골라 글을 받아온다. 둘 다 없거나 실패하면 null(부르는 쪽이 규칙 기반으로 대신한다).
 async function callLLM(
-  tier: 'cheap' | 'premium', system: string, user: string, maxTokens: number, jsonOut = false,
+  tier: 'cheap' | 'premium' | 'pro', system: string, user: string, maxTokens: number, jsonOut = false,
 ): Promise<{ text: string; model: string } | null> {
   if (ANTHROPIC_KEY) {
     const model = tier === 'cheap' ? CHEAP : PREMIUM;
     const text = await callModel(model, system, user, maxTokens);
     return text ? { text, model } : null;
+  }
+  if (GEMINI_KEY && tier === 'pro') {
+    // Pro는 생각(thinking)에도 토큰을 쓴다. 본문이 잘리지 않게 넉넉히 주고, 실패하면 가벼운 모델로 한 번 더.
+    const text = await callGemini(GEMINI_PRO, system, user, maxTokens + 6000, jsonOut);
+    if (text) return { text, model: GEMINI_PRO };
+    console.error('pro model failed, falling back', GEMINI_PRO);
   }
   if (GEMINI_KEY) {
     const text = await callGemini(GEMINI_MODEL, system, user, maxTokens, jsonOut);
@@ -580,6 +613,7 @@ async function writeChapters(
     existingTitles: string[];
     direction?: string;
     allowTemplateFill: boolean;
+    pro?: boolean;
   },
 ): Promise<{ prepared: Prepared[]; model: string; notice?: string }> {
   const { genre } = args;
@@ -612,8 +646,9 @@ async function writeChapters(
     return extra ? `${base}\n\n${extra}` : base;
   };
 
+  const tier = args.pro ? 'pro' : 'premium';
   const first = await mapLimit(args.items, 2, async (item) => {
-    const r = await callLLM('premium', system, promptFor(item.no), maxTokens);
+    const r = await callLLM(tier, system, promptFor(item.no), maxTokens);
     return r ? { no: item.no, content: cleanChapter(r.text, genre), model: r.model } : null;
   });
   const second = await mapLimit(first, 2, async (r, i) => {
@@ -621,12 +656,25 @@ async function writeChapters(
     if (r && enough(r.content)) return r;
     // 무료 등급은 연속 호출에 429를 낸다. 잠깐 쉬었다가 한 번 더 부른다.
     await new Promise((resolve) => setTimeout(resolve, 2500));
-    const r2 = await callLLM('premium', system, promptFor(item.no, hint), maxTokens);
+    const r2 = await callLLM(tier, system, promptFor(item.no, hint), maxTokens);
     const again = r2 ? { no: item.no, content: cleanChapter(r2.text, genre), model: r2.model } : null;
     const best = [r, again].filter(Boolean) as { no: number; content: string; model: string }[];
     if (!best.length) return null;
     return best.sort((a, b) => b.content.length - a.content.length)[0];
   });
+
+  // 퇴고: 가벼운 모델이 쓴 글에 상투 표현이 두 번 이상 보이면 한 번 더 다듬는다(사실은 더하지 않는다).
+  // 저자가 직접 쓴 낱말은 상투로 치지 않는다. Pro는 속으로 퇴고하므로 건너뛴다.
+  if (!isLyrics) {
+    const own = clicheHits(args.sourceText);
+    await mapLimit(second, 2, async (r, i) => {
+      if (!r || r.model === GEMINI_PRO || clicheHits(r.content) - own < 2) return;
+      const v = await callLLM('premium', aiReviseSystem(genre), aiReviseUser({ genre, source: args.sourceText || args.tail, draft: r.content }), maxTokens);
+      if (!v) return;
+      const revised = cleanChapter(v.text, genre);
+      if (usable(revised) && revised.length >= r.content.length * 0.7) second[i] = { ...r, content: revised };
+    });
+  }
 
   // AI가 비운 칸: 키 없는 규칙 기반으로 장수를 채울 수 있으면 채운다(짧은 책에서만).
   let template: Draft['chapters'] | null = null;
@@ -751,7 +799,9 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
   if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
   const genre = body.genre ?? book.genre;
   const total = chapterCount(body.chapter_count);
-  const batch = batchSize(body.batch_size);
+  // Pro는 한 장에 시간이 더 걸린다. 함수 제한 시간 안에 들어오게 한 번에 2장씩만 쓴다(앱은 next_start로 이어 부른다).
+  const pro = AI_ON ? await proAllowed(db, userId, 'chapter', 2) : false;
+  const batch = Math.min(batchSize(body.batch_size), pro ? 2 : 5);
   const startNo = clampInt(body.start_chapter, 1, total, 1);
   const endNo = Math.min(total, startNo + batch - 1);
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
@@ -835,6 +885,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
       // 처음 묶음에서만 규칙 기반으로 빈 칸을 채운다(나중 묶음은 말통이 달라지므로 채우지 않고 다시 부른다).
       // 단, AI가 켜져 있는데 실패한 경우에는 채우지 않는다 — 적어 준 문장을 그대로 붙이면 안 되니까.
       allowTemplateFill: !AI_ON && startNo === 1 && total <= 6,
+      pro,
     });
     prepared = wrote.prepared;
     if (wrote.model !== 'rule-based') model = wrote.model;
@@ -858,7 +909,8 @@ const itemsLength = (from: number, to: number) => Math.max(0, to - from + 1);
 async function continueBook(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
   const genre = body.genre ?? book.genre;
   const add = chapterCount(body.chapter_count);
-  const batch = batchSize(body.batch_size);
+  const pro = AI_ON ? await proAllowed(db, userId, 'chapter', 2) : false;
+  const batch = Math.min(batchSize(body.batch_size), pro ? 2 : 5);
   const unit = unitOf(genre);
   const existing = await chaptersOf(db, book.id);
   const withContent = existing.filter((c) => c.content.trim());
@@ -917,7 +969,7 @@ async function continueBook(db: SupabaseClient, userId: string, book: Book, styl
   }));
   const wrote = await writeChapters(db, userId, book, style, {
     genre, mode: 'continue', items, meta, sourceText: tail, stylePrompt, tone, tail,
-    existingTitles, direction, allowTemplateFill: false,
+    existingTitles, direction, allowTemplateFill: false, pro,
   });
   if (wrote.model !== 'rule-based') model = wrote.model;
 
@@ -1085,6 +1137,7 @@ async function writeOneChapter(db: SupabaseClient, userId: string, book: Book, s
     existingTitles: rows.map((c) => `${c.no}${unit}. ${c.title}`),
     direction,
     allowTemplateFill: false,
+    pro: await proAllowed(db, userId, 'chapter'),
   });
 
   const prepared = wrote.prepared[0];
@@ -1146,16 +1199,17 @@ async function paragraphHelp(db: SupabaseClient, userId: string, book: Book, sty
   const task: Record<string, string> = {
     para_polish: '이 문단의 맞춤법·띄어쓰기·어색한 군더더기만 고친다. 문장 구조·어휘·어미·순서는 그대로 둔다. 길이는 거의 같게.',
     para_expand: '이 문단을 1.5~2배로 늘린다. 저자가 쓴 사실 안에서 장면(보이는 것·들리는 것·손에 닿는 것)과 그때의 마음을 조금 더 보여 준다. 새 사건·인물·숫자를 지어내지 않는다.',
-    para_rewrite: '이 문단을 같은 뜻, 다른 문장으로 다시 쓴다. 저자의 시점·시제·어미(말투)는 그대로 지킨다. 길이는 비슷하게.',
+    para_rewrite: '이 문단을 같은 뜻으로, 더 구체적이고 맛있게 다시 쓴다(상투 표현을 장면·사물·말로 바꾼다). 저자의 시점·시제·어미(말투)는 그대로 지킨다. 길이는 비슷하게.',
     para_continue: '이 문단 바로 다음에 올 한 문단(200~350자)을 쓴다. 앞 문단의 말투·시점·시제를 그대로 잇고, 새 인물·새 사건을 만들지 않는다.',
   };
   const fallback = '지금은 AI를 쓸 수 없어요. 잠시 후 다시 눌러 주세요.';
   const system = [
     '너는 저자의 글쓰기를 돕는 편집자다. 책을 대신 쓰지 않는다. 맡은 문단 하나만 다룬다.',
     task[body.mode] ?? task.para_polish,
+    body.mode === 'para_polish' ? '' : CRAFT,
     '출력은 결과 문단 하나만. 제목·설명·목록·따옴표·"수정:" 같은 머리말을 붙이지 않는다.',
     style.instruction,
-  ].join('\n\n');
+  ].filter(Boolean).join('\n\n');
   const user = [
     `장르: ${book.genre}`,
     context ? `[앞 문단들 — 말투와 흐름을 잇는 데만 쓴다]\n${context}` : '',
@@ -1163,7 +1217,8 @@ async function paragraphHelp(db: SupabaseClient, userId: string, book: Book, sty
   ].filter(Boolean).join('\n\n');
   const allowed = await underLimit(db, userId);
   if (!allowed) return { output: fallback, generation_id: null, model: 'rule-based', notice: '오늘 AI 사용 한도를 다 썼어요. 내일 다시 쓸 수 있어요.' };
-  const result = await callLLM('premium', system, user, body.mode === 'para_expand' ? 1400 : 900);
+  const pro = await proAllowed(db, userId, 'paragraph');
+  const result = await callLLM(pro ? 'pro' : 'premium', system, user, body.mode === 'para_expand' ? 1400 : 900);
   if (!result) return { output: fallback, generation_id: null, model: 'rule-based', notice: fallback };
   const output = result.text.replace(/^```[a-z]*\n?|\n?```$/g, '').replace(/^["'“”]+|["'“”]+$/g, '').trim();
   const generationId = await logGeneration(db, {
