@@ -5,6 +5,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Button, Card, ErrorText, Loading, Screen, Title } from '../components/ui';
 import { useAccess } from '../lib/access';
 import { BOOK_EXPORT_PRICE, PRO_MONTHLY_PRICE } from '../lib/exportAccess';
+import { PRO_MONTHLY_PRICE_KRW } from '../lib/pricing';
 import {
   buy,
   buyBookExport,
@@ -21,15 +22,15 @@ import {
 import { colors, fonts, radius, space, type } from '../lib/theme';
 
 // 결제 화면. 글 쓰기·읽기는 무료이고, 돈을 받는 곳은 '정식 출판(내보내기)'이다.
-//   ① 이 책만 정식 패키지 4,900원   ② 글로 Pro 월 3,000원(모든 책 무제한 + 서재 모든 책 읽기)
-type Pick = 'single' | 'monthly' | 'yearly';
+//   ① 이 책만 정식 패키지 3,900원   ② 글로 Pro 월 4,900원(모든 책 무제한 + 서재 모든 책 읽기)
+type Pick = 'single' | 'monthly';
 
 export default function Subscribe() {
   const { access, reload } = useAccess();
   const { reason, bookId, pick: pickParam } = useLocalSearchParams<{ reason?: string; bookId?: string; pick?: string }>();
   const [plans, setPlans] = useState<Plan[] | null>(null);
   const [single, setSingle] = useState<BookExportProduct | null>(null);
-  const [pick, setPick] = useState<Pick>(pickParam === 'single' ? 'single' : pickParam === 'yearly' ? 'yearly' : 'monthly');
+  const [pick, setPick] = useState<Pick>(pickParam === 'single' ? 'single' : 'monthly');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,7 +115,7 @@ export default function Subscribe() {
     );
   }
 
-  const proPrice = pick === 'yearly' ? (plans.find((p) => p.id === 'yearly')?.price ?? '₩30,000') : (plans.find((p) => p.id === 'monthly')?.price ?? '₩3,000');
+  const proPrice = plans.find((p) => p.id === 'monthly')?.price ?? `₩${PRO_MONTHLY_PRICE_KRW.toLocaleString('ko-KR')}`;
   const buyLabel =
     pick === 'single'
       ? paymentsReady() && singleReady
@@ -156,13 +157,6 @@ export default function Subscribe() {
           onPress={() => setPick(pick === 'single' ? 'monthly' : pick)}
         />
       </View>
-
-      {pick !== 'single' ? (
-        <View style={{ flexDirection: 'row', gap: space.sm, marginBottom: space.md }}>
-          <PriceChip on={pick === 'monthly'} label="월 3,000원" onPress={() => setPick('monthly')} />
-          <PriceChip on={pick === 'yearly'} label="연 30,000원 · 두 달 무료" onPress={() => setPick('yearly')} />
-        </View>
-      ) : null}
 
       <Card>
         <Text style={[type.label, { marginBottom: space.sm }]}>
@@ -261,28 +255,3 @@ function PickCard({
   );
 }
 
-function PriceChip({ on, label, onPress }: { on: boolean; label: string; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="radio"
-      accessibilityState={{ checked: on }}
-      onPress={onPress}
-      style={{
-        flex: 1,
-        minHeight: 36,
-        paddingVertical: space.sm,
-        paddingHorizontal: space.sm,
-        borderRadius: radius.pill,
-        borderWidth: 1,
-        borderColor: on ? colors.accent : colors.line,
-        backgroundColor: on ? colors.tint : colors.white,
-        alignItems: 'center',
-        justifyContent: 'center',
-      }}
-    >
-      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, lineHeight: 16, textAlign: 'center', color: on ? colors.accent : colors.muted }}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}

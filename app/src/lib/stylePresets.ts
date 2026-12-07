@@ -29,6 +29,17 @@ const LYRICS: StylePreset[] = [
   { key: 'ly-short', label: '짧은 행', text: '한 행을 8음절 안팎으로 짧게 끊는다' },
 ];
 
+const LETTER: StylePreset[] = [
+  { key: 'lt-warm', label: '다정한 말투', text: '다정하고 천천히 말하듯 쓴다. 상대를 탓하지 않고 내 마음을 먼저 적는다' },
+  { key: 'lt-formal', label: '격식 있는 편지', text: '격식을 갖춘 편지체로, 존중하는 말투를 유지한다' },
+  { key: 'lt-quiet', label: '담담한 안부', text: '안부를 묻는 담담한 말로 시작해, 감정은 사건 뒤에 조용히 놓는다' },
+  { key: 'lt-hand', label: '손편지체', text: '짧은 문장과 말하듯 끊는 호흡으로, 종이에 직접 쓴 손편지처럼 쓴다' },
+  { key: 'lt-miss', label: '그리움', text: '그리움을 앞세우되 과장하지 않고, 그때의 장면과 지금의 거리로 보여 준다' },
+  { key: 'lt-sorry', label: '사과와 고백', text: '변명을 줄이고 미안했던 일을 구체적으로 적는다. 상대의 입장을 먼저 헤아린다' },
+  { key: 'lt-future', label: '미래의 나에게', text: '미래의 나에게 말을 건네듯, 지금의 선택과 두려움을 솔직하게 적는다' },
+  { key: 'lt-unsent', label: '보내지 못한 편지', text: '끝내 보내지 못할 편지처럼, 전하지 못한 말을 있는 그대로 남긴다' },
+];
+
 const POETRY: StylePreset[] = [
   { key: 'po-image', label: '이미지 중심', text: '설명 대신 이미지로만 보여 준다' },
   { key: 'po-blank', label: '여백 많은', text: '행 사이를 넉넉히 비우고, 말을 줄인다' },
@@ -40,6 +51,7 @@ const POETRY: StylePreset[] = [
 
 export function stylePresetsFor(genre: string): StylePreset[] {
   if (genre === 'lyrics') return [...LYRICS, ...VIEW.filter((p) => p.key !== 'third')];
+  if (genre === 'letter') return [...LETTER, ...VIEW.filter((p) => p.key !== 'third')];
   if (genre === 'poetry') return [...POETRY, ...TONE.filter((p) => p.key === 'poetic' || p.key === 'dry')];
   if (genre === 'practical') {
     return [

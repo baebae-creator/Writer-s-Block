@@ -1,9 +1,9 @@
 // 출판 MCP 서버의 /api/export 호출: 로그인 토큰을 보내면 서버가 표지·PDF·EPUB을 만들어
 // 저자 전용 저장소(exports)에 올리고 1시간짜리 다운로드 링크를 돌려준다.
 //
-// 내보내기는 유료(이 책만 4,900원 또는 글로 Pro)라서, 부르기 전에 DB(export_access)로 권한을 확인한다.
+// 내보내기는 유료(이 책만 3,900원 또는 글로 Pro)라서, 부르기 전에 DB(export_access)로 권한을 확인한다.
 // 파일을 만드는 쪽(cloud_export.py)은 그대로 두고, 앱이 권한을 확인한 뒤에만 부른다.
-import { fetchExportAccess } from './exportAccess';
+import { BOOK_EXPORT_PRICE, fetchExportAccess } from './exportAccess';
 import { supabase } from './supabase';
 
 export const EXPORT_URL = process.env.EXPO_PUBLIC_EXPORT_URL?.replace(/\/$/, '') ?? '';
@@ -15,7 +15,7 @@ export type ExportResult = { files: Partial<Record<'pdf' | 'epub' | 'cover', Exp
 export class ExportLockedError extends Error {
   readonly code = 'export_locked';
   constructor() {
-    super('내보내기는 정식 출판 패키지(4,900원) 또는 글로 Pro에서 열립니다.');
+    super(`내보내기는 정식 출판 패키지(${BOOK_EXPORT_PRICE}) 또는 글로 Pro에서 열립니다.`);
   }
 }
 

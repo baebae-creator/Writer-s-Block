@@ -18,8 +18,10 @@ const KEEP = new Set([
   'SUBSCRIPTION_EXTENDED', 'CANCELLATION', 'BILLING_ISSUE', 'TEMPORARY_ENTITLEMENT_GRANT',
 ]);
 
-// '이 책만 정식 출판 패키지 4,900원' — 구독이 아니라 그 책 한 권의 잠금만 푼다.
-const BOOK_EXPORT_PRODUCT = 'glow_book_export_4900';
+// '이 책만 정식 출판 패키지 3,900원' — 구독이 아니라 그 책 한 권의 잠금만 푼다.
+// 가격이 바뀌면 상품 id도 바뀐다. 예전 id로 들어온 결제도 단건으로 알아보게 접두사로 판별한다.
+const BOOK_EXPORT_PRODUCT = 'glow_book_export_3900';
+const isBookExport = (id?: string) => !!id && id.startsWith('glow_book_export_');
 
 type RcEvent = {
   id: string;
@@ -89,7 +91,7 @@ Deno.serve(async (req) => {
 
   // 단건 '이 책만' 구매: 구독 표를 건드리지 않고 book_unlocks 에 그 책 한 권을 연다.
   // 웹훅에는 책 id가 없다 → 앱이 결제 직전 남긴 구매 의도(pending intent)를 꺼내 쓴다.
-  if (event.product_id === BOOK_EXPORT_PRODUCT) {
+  if (isBookExport(event.product_id)) {
     if (!['NON_RENEWING_PURCHASE', 'INITIAL_PURCHASE'].includes(event.type)) {
       return reply(200, { ok: true, skipped: `book export: ${event.type}` });
     }
@@ -107,7 +109,7 @@ Deno.serve(async (req) => {
       {
         user_id: userId,
         book_id: bookId,
-        product_id: BOOK_EXPORT_PRODUCT,
+        product_id: event.product_id ?? BOOK_EXPORT_PRODUCT,
         store: event.store ?? null,
         environment: event.environment ?? null,
       },

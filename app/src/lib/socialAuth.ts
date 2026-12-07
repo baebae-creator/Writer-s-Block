@@ -21,6 +21,19 @@ export const socialProviderLabel: Record<SocialProvider, string> = {
   facebook: '페이스북',
 };
 
+/** Supabase·제공자 오류를 사용자가 읽을 수 있는 말로 바꾼다. */
+function friendlySocialError(provider: SocialProvider, message: string): string {
+  const lower = message.toLowerCase();
+  const label = socialProviderLabel[provider];
+  if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+    return `${label} 로그인이 아직 준비되지 않았어요. 다른 방법으로 로그인해 주세요.`;
+  }
+  if (lower.includes('koe205') || lower.includes('account_email')) {
+    return `${label} 계정의 이메일 제공에 동의하지 않아 로그인하지 못했어요. ${label} 로그인 설정에서 이메일 동의 항목을 확인해 주세요.`;
+  }
+  return message;
+}
+
 function readParams(url: string) {
   const [beforeHash, ...hashParts] = url.split('#');
   const query = beforeHash.split('?')[1] ?? '';
@@ -79,7 +92,7 @@ export async function signInWithSocial(provider: SocialProvider): Promise<'succe
     provider,
     options: { redirectTo: socialRedirectTo, skipBrowserRedirect: true },
   });
-  if (error) throw error;
+  if (error) throw new Error(friendlySocialError(provider, error.message));
   if (!data.url) throw new Error('로그인 주소를 받지 못했습니다. 잠시 후 다시 시도해 주세요.');
 
   const result = await WebBrowser.openAuthSessionAsync(data.url, socialRedirectTo);
@@ -108,7 +121,7 @@ export async function linkSocialIdentity(provider: SocialProvider): Promise<'suc
     provider,
     options: { redirectTo: socialRedirectTo, skipBrowserRedirect: true },
   });
-  if (error) throw error;
+  if (error) throw new Error(friendlySocialError(provider, error.message));
   if (!data.url) throw new Error('계정 연결 주소를 받지 못했습니다. 잠시 후 다시 시도해 주세요.');
 
   const result = await WebBrowser.openAuthSessionAsync(data.url, socialRedirectTo);

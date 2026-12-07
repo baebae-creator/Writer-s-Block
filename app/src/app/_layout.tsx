@@ -52,6 +52,9 @@ function RootStack() {
         headerLeft: () => <BackButton />,
       }}
     >
+      {/* 소셜 로그인 콜백: 앱이 꺼진 상태에서 링크로 열려도 세션을 만들 수 있게 항상 연다. */}
+      <Stack.Screen name="auth/callback" options={{ headerShown: false }} />
+
       {/* 로그인한 사람만 들어갈 수 있는 화면 */}
       <Stack.Protected guard={!!session}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

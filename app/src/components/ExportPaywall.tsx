@@ -5,7 +5,7 @@ import { Button } from './ui';
 
 // 내보내기 잠금 안내 시트.
 // 글은 무료로 쓰게 두고, 내보낼 때만 두 가지 중 하나를 고르게 한다.
-//   ① 이 책만 정식 패키지 4,900원   ② 글로 Pro 월 3,000원(모든 책)
+//   ① 이 책만 정식 패키지 3,900원   ② 글로 Pro 월 4,900원(모든 책)
 export function ExportPaywall({
   visible,
   bookTitle,

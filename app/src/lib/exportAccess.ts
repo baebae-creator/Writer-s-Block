@@ -8,8 +8,8 @@ import { supabase } from './supabase';
 export type ExportAccess = { pro: boolean; unlocked: boolean; allowed: boolean };
 
 // 결제 상품이 스토어에 등록되기 전에도 화면은 진짜 가격을 보여 준다.
-export const BOOK_EXPORT_PRICE = '4,900원';
-export const PRO_MONTHLY_PRICE = '3,000원';
+// 가격·상품 id는 lib/pricing.ts 한 곳에서 관리한다.
+export { BOOK_EXPORT_PRICE, PRO_MONTHLY_PRICE } from './pricing';
 
 export async function fetchExportAccess(bookId: string): Promise<ExportAccess | null> {
   const { data, error } = await supabase.rpc('export_access', { p_book_id: bookId });

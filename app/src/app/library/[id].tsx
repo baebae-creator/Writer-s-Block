@@ -8,6 +8,7 @@ import { canReadAll, unlockWithFreePass, useAccess } from '../../lib/access';
 import { useAuth } from '../../lib/auth';
 import type { CoverStyle } from '../../lib/genreData';
 import { genreName } from '../../lib/genres';
+import { PRO_MONTHLY_PRICE } from '../../lib/pricing';
 import { supabase } from '../../lib/supabase';
 import { colors, space, type } from '../../lib/theme';
 
@@ -154,7 +155,7 @@ export default function LibraryBook() {
           ) : null}
           <Button
             variant={access.free_left > 0 ? 'secondary' : 'primary'}
-            label="구독하고 모든 책 읽기 · 월 3,000원"
+            label={`구독하고 모든 책 읽기 · 월 ${PRO_MONTHLY_PRICE}`}
             onPress={() => router.push('/subscribe')}
             style={{ marginTop: space.sm }}
           />

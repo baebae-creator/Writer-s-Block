@@ -10,7 +10,7 @@ const LABEL = { pdf: 'PDF (전자책)', epub: 'EPUB (전자책 서점용)', cove
 
 // 책 파일 받기: 출판 MCP 엔진으로 표지·PDF·EPUB을 만든다. 링크는 1시간 동안 유효하다.
 // 표지·차례·판형은 누구나 미리 보고 준비할 수 있고, 'PDF · EPUB 만들기'를 누를 때만
-// 이 책의 정식 패키지(4,900원)나 글로 Pro가 있는지 확인한다.
+// 이 책의 정식 패키지(3,900원)나 글로 Pro가 있는지 확인한다.
 export function ExportPanel({
   bookId,
   onExported,
@@ -71,7 +71,7 @@ export function ExportPanel({
       <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
         {unlocked
           ? '표지·차례가 들어간 PDF와 EPUB을 만듭니다.'
-          : '표지·차례·판형은 그대로 미리 보세요. 파일 만들기와 투고는 이 책 패키지(4,900원)나 글로 Pro에서 열립니다.'}
+          : `표지·차례·판형은 그대로 미리 보세요. 파일 만들기와 투고는 이 책 패키지(${BOOK_EXPORT_PRICE})나 글로 Pro에서 열립니다.`}
       </Text>
       {res ? (
         <View>

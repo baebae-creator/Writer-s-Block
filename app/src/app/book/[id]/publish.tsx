@@ -8,7 +8,7 @@ import { BookStepBar } from '../../../components/BookStepBar';
 import { ExportPanel } from '../../../components/ExportPanel';
 import { ExportPaywall } from '../../../components/ExportPaywall';
 import { Button, Card, ErrorText, Loading, Screen } from '../../../components/ui';
-import { useExportAccess } from '../../../lib/exportAccess';
+import { BOOK_EXPORT_PRICE, useExportAccess } from '../../../lib/exportAccess';
 import type { ExportResult } from '../../../lib/exportFiles';
 import { EXPORT_TEST_BYPASS } from '../../../lib/purchases';
 import type { CoverStyle } from '../../../lib/genreData';
@@ -57,7 +57,7 @@ function LinkButton({ label, onPress }: { label: string; onPress: () => void }) 
 }
 
 // 내보내기(③): 점검 → PDF·EPUB → (유페이퍼·출판사 투고) → 공개 범위.
-// 표지·차례·판형 점검은 누구나 된다. 파일 만들기와 투고만 이 책 패키지(4,900원) 또는 글로 Pro가 필요하다.
+// 표지·차례·판형 점검은 누구나 된다. 파일 만들기와 투고만 이 책 패키지(3,900원) 또는 글로 Pro가 필요하다.
 // 투고는 앱이 대신 보내지 않는다. 메일 앱을 열어 주고, 주소·제목·본문은 앱이 채워 준다.
 export default function Publish() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -228,7 +228,7 @@ export default function Publish() {
             }}
           >
             <Text style={type.label}>유페이퍼 · 출판사 투고</Text>
-            <Text style={[type.small]}>{more ? '접기 ▴' : unlocked ? '펼치기 ▾' : '🔒 4,900원 · Pro'}</Text>
+            <Text style={[type.small]}>{more ? '접기 ▴' : unlocked ? '펼치기 ▾' : `🔒 ${BOOK_EXPORT_PRICE} · Pro`}</Text>
           </Pressable>
 
           {more ? (

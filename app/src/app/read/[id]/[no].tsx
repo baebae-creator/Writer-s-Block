@@ -7,6 +7,7 @@ import ContinueSheet from '../../../components/ContinueSheet';
 import { Button, ErrorText, Loading, Screen } from '../../../components/ui';
 import { useAuth } from '../../../lib/auth';
 import { blocksOf } from '../../../lib/manuscript';
+import { PRO_MONTHLY_PRICE } from '../../../lib/pricing';
 import { supabase } from '../../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../../lib/theme';
 
@@ -78,7 +79,7 @@ export default function Reader() {
           1장은 누구나 무료입니다. 이 책을 끝까지 읽으려면 무료 체험(30일마다 책 3권)이나 구독을 이용해 주세요.
         </Text>
         <Button label="책 소개로 돌아가 무료 체험 쓰기" onPress={() => router.replace({ pathname: '/library/[id]', params: { id } })} />
-        <Button variant="secondary" label="구독하기 · 월 3,000원" onPress={() => router.push('/subscribe')} style={{ marginTop: space.md }} />
+        <Button variant="secondary" label={`구독하기 · 월 ${PRO_MONTHLY_PRICE}`} onPress={() => router.push('/subscribe')} style={{ marginTop: space.md }} />
       </Screen>
     );
   }

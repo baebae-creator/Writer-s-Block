@@ -15,7 +15,7 @@ import { colors, fonts, radius, space, type } from '../../lib/theme';
 // 위에서 아래로: 새 작품/이어 쓰기 → 장르 1줄 → 문체(접힌 줄) → 분량 3개 → 내 글 → 만들기.
 // 문체 칩은 눌렀을 때만 펼친다. 처음 화면에는 꼭 필요한 것만 남긴다.
 // 글 쓰기·이어 쓰기는 무제한 무료다. 결제는 ③ 내보내기(정식 PDF·EPUB·투고)에서만 묻는다.
-const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'novel', 'poetry', 'practical', 'travel', 'philosophy', 'lyrics'];
+const ONESHOT_GENRES: GenreKey[] = ['essay', 'memoir', 'letter', 'novel', 'poetry', 'travel', 'practical', 'philosophy', 'lyrics'];
 
 const SAMPLES: { label: string; text: string }[] = [
   {
