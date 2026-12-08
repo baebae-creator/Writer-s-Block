@@ -160,8 +160,13 @@ export default function Create() {
   };
 
   useEffect(() => {
-    if (mode === 'continue' && books === null) loadShelf();
-  }, [mode]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (mode !== 'continue' || books !== null) return;
+    // 렌더 중 setState를 피하려고 한 틱 미룬다(책장을 처음 열 때만).
+    const timer = setTimeout(() => {
+      void loadShelf();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [mode, books]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const make = async () => {
     if (busy) return;
@@ -305,7 +310,35 @@ export default function Create() {
       return;
     }
     setText('');
-    router.push({ pathname: '/book/[id]/interview', params: { id: data.id } });
+    // 고정 질문지 대신 관심법 인터뷰(한 번에 질문 하나, 톡 답장처럼)로 시작한다.
+    router.push({ pathname: '/book/[id]/talk', params: { id: data.id } });
+  };
+
+  // 편지: 목차·장 없이 받는 사람부터 정하는 전용 흐름으로 간다.
+  const startLetter = async () => {
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const current = await ensureSession();
+      const { data, error: e } = await supabase
+        .from('books')
+        .insert({
+          author_id: current.user.id,
+          title: '편지',
+          genre: 'letter',
+          one_liner: '',
+          assist_level: 'coach',
+        })
+        .select('id')
+        .single();
+      if (e || !data) throw new Error(e?.message ?? '편지를 열지 못했어요.');
+      router.push({ pathname: '/book/[id]/letter', params: { id: data.id } });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '편지를 열지 못했어요.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   // 내가 직접 쓰기: 적은 글을 1장 본문으로 두고 원고 화면에서 바로 이어 쓴다(AI 없이).
@@ -452,7 +485,14 @@ export default function Create() {
                 <Pressable
                   key={b.id}
                   accessibilityRole="button"
-                  onPress={() => setSheetBook(b)}
+                  onPress={() => {
+                    // 편지는 장을 더하는 흐름이 없다. 편지 화면으로 바로 간다.
+                    if (b.genre === 'letter') {
+                      router.push({ pathname: '/book/[id]', params: { id: b.id } });
+                      return;
+                    }
+                    setSheetBook(b);
+                  }}
                   style={({ pressed }) => ({
                     flexDirection: 'row',
                     alignItems: 'center',
@@ -517,6 +557,69 @@ export default function Create() {
             })}
           </ScrollView>
 
+          {genre === 'letter' ? (
+            <View>
+              <View
+                style={{
+                  backgroundColor: colors.white,
+                  borderWidth: 1,
+                  borderColor: colors.line,
+                  borderRadius: radius.lg,
+                  padding: space.lg,
+                  marginTop: space.xs,
+                }}
+              >
+                <Text style={type.heading}>누구에게 쓰는 편지인가요?</Text>
+                <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
+                  목차도 장도 없어요. 받는 사람을 정하고, 둘만 아는 기억과 못 했던 말을 꺼내면 한 통의 편지가 됩니다.
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
+                  {['연인', '부모님', '친구', '기타'].map((label, i) => (
+                    <View
+                      key={label}
+                      style={{
+                        paddingHorizontal: space.md,
+                        paddingVertical: 7,
+                        borderRadius: radius.pill,
+                        borderWidth: 1,
+                        borderColor: i === 0 ? colors.accent : colors.line,
+                        backgroundColor: i === 0 ? colors.tint : colors.paper,
+                        marginRight: space.sm,
+                        marginBottom: space.sm,
+                      }}
+                    >
+                      <Text style={{ fontFamily: fonts.sansMedium, fontSize: 13, color: i === 0 ? colors.accent : colors.ink }}>
+                        {label}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <Text style={[type.small, { marginTop: space.xs }]}>
+                  상투적인 AI 문구 없이, 적어 준 실제 기억과 말투로만 씁니다.
+                </Text>
+              </View>
+
+              <ErrorText message={error} />
+              <Pressable
+                accessibilityRole="button"
+                onPress={startLetter}
+                style={({ pressed }) => ({
+                  height: 56,
+                  borderRadius: radius.pill,
+                  backgroundColor: colors.accent,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  opacity: pressed || busy ? 0.85 : 1,
+                  marginTop: space.md,
+                })}
+              >
+                <Text style={{ fontFamily: fonts.sansBold, fontSize: 17, color: colors.white }}>
+                  {busy ? '여는 중…' : '편지 쓰기 시작'}
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <>
           {/* 문체 — 한 줄로 접어 두고, 눌렀을 때만 칩을 펼친다 */}
           <Pressable
             accessibilityRole="button"
@@ -619,6 +722,7 @@ export default function Create() {
 
           <Text style={[type.small, { marginTop: space.xs, marginBottom: space.md }]}>
             장수는 정하지 않아요. 글 길이에 맞춰 {count}{unit}로 시작하고, 원고 화면에서 늘리거나 나눌 수 있어요.
+            {genre === 'novel' ? ' 소설은 설정 시트(세계관·인물·떡밥)를 함께 쓰면 20장이 지나도 흐름이 유지돼요.' : ''}
           </Text>
 
           {/* 내 글 — 화면 가운데의 큰 입력칸 */}
@@ -644,15 +748,19 @@ export default function Create() {
                   ? '가사로 만들 장면 한 줄'
                   : poetry
                     ? '시로 만들 이미지 한 줄'
-                    : '내 경험 6문장, 또는 프롬프트 한 줄'
+                    : genre === 'novel'
+                      ? '소설로 만들 이야기 — 인물·사건·장면을 1만 자까지'
+                      : '내 경험 6문장, 또는 프롬프트 한 줄'
               }
               placeholderTextColor={colors.muted}
               multiline
-              maxLength={800}
+              maxLength={12000}
               textAlignVertical="top"
               style={{ minHeight: 132, fontFamily: fonts.sans, fontSize: 15, lineHeight: 23, color: colors.ink }}
             />
-            <Text style={{ fontFamily: fonts.sans, fontSize: 11, color: colors.muted, textAlign: 'right' }}>{text.trim().length}/800</Text>
+            <Text style={{ fontFamily: fonts.sans, fontSize: 11, color: colors.muted, textAlign: 'right' }}>
+              {text.trim().length.toLocaleString()}/12,000
+            </Text>
           </View>
 
           {/* 예시 — 한 줄, 눌러서 채운다 */}
@@ -709,7 +817,9 @@ export default function Create() {
 
           {!lyrics ? (
             <Pressable accessibilityRole="button" onPress={startStepByStep} style={{ paddingVertical: space.md }}>
-              <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>대화로 이야기 꺼내기 (질문에 답하면 그대로 원고)</Text>
+              <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>
+                질문에 답하며 시작하기 (톡 답장하듯, 관심법 인터뷰)
+              </Text>
             </Pressable>
           ) : null}
           {!lyrics ? (
@@ -717,6 +827,8 @@ export default function Create() {
               <Text style={[type.small, { textAlign: 'center', textDecorationLine: 'underline' }]}>AI 없이 내가 직접 쓰기</Text>
             </Pressable>
           ) : null}
+            </>
+          )}
         </View>
       )}
 

@@ -43,9 +43,11 @@ export default function ContinueSheet({
   const [progress, setProgress] = useState<WriteProgress | null>(null);
 
   // 열 때마다 처음 상태로. (count는 항상 지금 고른 묶음 안에 있게 맞춘다)
+  // 시트가 열리는 '외부 상태(visible)'에 맞춰 입력값을 되돌리는 자리라 effect가 맞다.
   useEffect(() => {
     if (!visible) return;
     const first = groups[0];
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setGroupKey(first.key);
     setCount(first.counts[0]);
     setDirection('');

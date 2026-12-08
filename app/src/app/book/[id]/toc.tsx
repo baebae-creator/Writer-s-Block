@@ -1,7 +1,8 @@
-import { router, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { BookStepBar } from '../../../components/BookStepBar';
+import RevisionSheet, { QUICK_REVISIONS } from '../../../components/RevisionSheet';
 import { Button, Card, ErrorText, Loading, Screen } from '../../../components/ui';
 import { planToc, writeChapter } from '../../../lib/ai';
 import { genreName } from '../../../lib/genres';
@@ -51,6 +52,14 @@ export default function TocDesign() {
   const [feedback, setFeedback] = useState('');
   const [writingKey, setWritingKey] = useState<string | null>(null);
   const [batch, setBatch] = useState<{ done: number; total: number } | null>(null);
+  // 한 장을 마치면 뜨는 카드: "N장 완료! 다음 N+1장도 이어서 써 볼까요?"
+  const [justDone, setJustDone] = useState<{
+    no: number; title: string; nextNo: number | null; nextTitle: string; written: number; total: number;
+  } | null>(null);
+  // 방금 쓴 부분 다듬기
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const [revisionSeed, setRevisionSeed] = useState<string | undefined>(undefined);
+  const [revisionNote, setRevisionNote] = useState('');
   const seq = useRef(0);
 
   const load = useCallback(async () => {
@@ -86,9 +95,11 @@ export default function TocDesign() {
     );
   }, [bookId]);
 
-  useEffect(() => {
-    load();
-  }, [load]);
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load]),
+  );
 
   const unit = book ? unitOf(book.genre) : '장';
   const written = rows.filter((r) => r.content.trim()).length;
@@ -207,16 +218,30 @@ export default function TocDesign() {
     }
   };
 
-  const writeOne = async (row: Row): Promise<boolean> => {
+  const writeOne = async (row: Row, announce = true): Promise<boolean> => {
     if (!book) return false;
     const key = row.key;
     setWritingKey(key);
     setError(null);
+    setJustDone(null);
     try {
       const res = await writeChapter(bookId, row.no, { stylePrompt: book.voice_profile?.style_brief });
       if (res.chapter && res.chapter.content.trim()) {
         edit(key, { content: res.chapter.content, title: row.title || res.chapter.title });
         if (res.notice) setNotice(res.notice);
+        if (announce) {
+          const next = rows.find((r) => r.no !== row.no && !r.content.trim() && r.no > row.no)
+            ?? rows.find((r) => r.no !== row.no && !r.content.trim())
+            ?? null;
+          setJustDone({
+            no: row.no,
+            title: row.title || res.chapter.title,
+            nextNo: next?.no ?? null,
+            nextTitle: next?.title ?? res.next_title ?? '',
+            written: res.written,
+            total: res.total,
+          });
+        }
         return true;
       }
       setNotice(res.notice ?? '이 장을 쓰지 못했어요. 잠시 후 다시 눌러 주세요.');
@@ -249,12 +274,32 @@ export default function TocDesign() {
     setBatch({ done: 0, total: queue.length });
     for (let i = 0; i < queue.length; i++) {
       setBatch({ done: i, total: queue.length });
-      const ok = await writeOne(queue[i]);
+      const ok = await writeOne(queue[i], false);
       if (!ok) break;
       // 무료 등급 모델이 연속 호출에 429를 내지 않도록 잠깐 쉰다.
       await new Promise((r) => setTimeout(r, 1200));
     }
     setBatch(null);
+  };
+
+  // 오늘 여기까지: 목표 장수와 진행률을 저장하고 서재로.
+  const finishForToday = async () => {
+    if (saving) return;
+    const saved = await persist();
+    if (!saved) return;
+    await supabase.from('books').update({ goal_chapters: saved.length }).eq('id', bookId);
+    setJustDone(null);
+    router.replace('/(tabs)/shelf');
+  };
+
+  const writeNextFromCard = async () => {
+    if (!justDone?.nextNo || saving) return;
+    const saved = await persist();
+    if (!saved) return;
+    const target = saved.find((r) => r.no === justDone.nextNo && !r.content.trim());
+    if (!target) return;
+    setJustDone(null);
+    await writeOne(target);
   };
 
   const goWeave = async () => {
@@ -273,13 +318,18 @@ export default function TocDesign() {
     <Screen>
       <BookStepBar bookId={bookId} active="write" />
 
-      <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: space.md }}>
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: rows.length ? space.xs : space.md }}>
         <Text style={type.title}>{rows.length ? `목차 ${rows.length}${unit}` : '목차 짜기'}</Text>
         <Text style={[type.small, { marginLeft: space.md }]}>
           {genreName(book.genre)} · {written}/{rows.length || 0}
           {unit}
         </Text>
       </View>
+      {rows.length ? (
+        <View style={{ height: 5, borderRadius: 3, backgroundColor: colors.line, marginBottom: space.md, overflow: 'hidden' }}>
+          <View style={{ width: `${Math.round((written / Math.max(1, rows.length)) * 100)}%`, height: 5, backgroundColor: colors.accent }} />
+        </View>
+      ) : null}
 
       <Card>
         <TextInput
@@ -429,6 +479,102 @@ export default function TocDesign() {
         <Text style={{ fontFamily: fonts.sansMedium, fontSize: 14, color: colors.muted }}>＋ 장 추가</Text>
       </Pressable>
 
+      {justDone ? (
+        <Card style={{ borderColor: colors.accent, backgroundColor: colors.tint }}>
+          <Text style={[type.label, { fontFamily: fonts.sansBold }]}>
+            {justDone.no}{unit} 완료!
+          </Text>
+          {justDone.nextNo ? (
+            <Text style={[type.small, { marginTop: space.xs }]}>
+              다음 {justDone.nextNo}{unit} 「{justDone.nextTitle || `${justDone.nextNo}${unit}`}」도 이어서 써 볼까요? 직전 장의 흐름과 아직 회수하지 못한 떡밥을 참고해서 씁니다.
+            </Text>
+          ) : (
+            <Text style={[type.small, { marginTop: space.xs }]}>목차의 모든 장을 썼어요. 이제 표지와 완성으로 넘어갈 수 있어요.</Text>
+          )}
+          <Text style={[type.small, { marginTop: space.xs }]}>
+            {justDone.written}/{justDone.total}{unit} 완료
+          </Text>
+
+          <Text style={[type.label, { fontFamily: fonts.sansBold, marginTop: space.md }]}>방금 쓴 부분, 어떻게 다듬을까요?</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginTop: space.xs }}>
+            {QUICK_REVISIONS.map((label) => (
+              <Pressable
+                key={label}
+                accessibilityRole="button"
+                onPress={() => {
+                  setRevisionSeed(label);
+                  setRevisionOpen(true);
+                }}
+                style={{
+                  paddingHorizontal: space.md,
+                  paddingVertical: 6,
+                  borderRadius: radius.pill,
+                  borderWidth: 1,
+                  borderColor: colors.line,
+                  backgroundColor: colors.white,
+                  marginRight: space.sm,
+                  marginBottom: space.sm,
+                }}
+              >
+                <Text style={{ fontFamily: fonts.sansMedium, fontSize: 12, color: colors.ink }}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              backgroundColor: colors.white,
+              borderWidth: 1,
+              borderColor: colors.line,
+              borderRadius: radius.md,
+              paddingLeft: space.md,
+              marginBottom: space.sm,
+            }}
+          >
+            <TextInput
+              value={revisionNote}
+              onChangeText={setRevisionNote}
+              placeholder="예: 둘째 문단 대화가 어색해 / 결말을 여운 남게"
+              placeholderTextColor={colors.muted}
+              maxLength={200}
+              style={{ flex: 1, minHeight: 44, fontFamily: fonts.sans, fontSize: 13, color: colors.ink, paddingVertical: 8 }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={!revisionNote.trim()}
+              onPress={() => {
+                setRevisionSeed(revisionNote.trim());
+                setRevisionOpen(true);
+              }}
+              style={{ paddingHorizontal: space.md }}
+            >
+              <Text style={{ fontFamily: fonts.sansBold, fontSize: 13, color: revisionNote.trim() ? colors.accent : colors.line }}>다듬기</Text>
+            </Pressable>
+          </View>
+
+          {justDone.nextNo ? (
+            <Button
+              label={writingKey ? '쓰는 중…' : `바로 ${justDone.nextNo}${unit} 쓰기`}
+              onPress={writeNextFromCard}
+              loading={!!writingKey}
+              disabled={saving}
+              style={{ marginTop: space.md }}
+            />
+          ) : null}
+          <Button
+            variant="secondary"
+            label="오늘 여기까지"
+            onPress={finishForToday}
+            disabled={saving || !!writingKey}
+            style={{ marginTop: space.sm }}
+          />
+          <Text style={[type.small, { marginTop: space.sm, textAlign: 'center' }]}>
+            오늘 여기까지를 누르면 {justDone.written}/{justDone.total}{unit} 진행률을 저장하고 서재로 가요.
+          </Text>
+        </Card>
+      ) : null}
+
       {batch ? (
         <Card style={{ backgroundColor: colors.tint, borderColor: colors.tint }}>
           <Text style={[type.label, { fontFamily: fonts.sansBold }]}>
@@ -506,6 +652,26 @@ export default function TocDesign() {
             쓴 장의 본문은 지우지 않고 제목·줄거리만 새로 잡습니다.
           </Text>
         </View>
+      ) : null}
+      {justDone ? (
+        <RevisionSheet
+          key={`rev-${justDone.no}-${revisionSeed ?? 'free'}`}
+          visible={revisionOpen}
+          bookId={book.id}
+          chapterNo={justDone.no}
+          initialInstruction={revisionSeed}
+          onClose={() => {
+            setRevisionOpen(false);
+            setRevisionSeed(undefined);
+            setRevisionNote('');
+            load();
+          }}
+          onSaved={() => {
+            setRevisionSeed(undefined);
+            setRevisionNote('');
+            load();
+          }}
+        />
       ) : null}
     </Screen>
   );

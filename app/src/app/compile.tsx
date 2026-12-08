@@ -120,6 +120,7 @@ export default function Compile() {
   // 제목을 직접 고치기 전에는 고른 작품으로 자연스러운 기본 제목을 보여 준다.
   useEffect(() => {
     if (titleTouched) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!picked.length) return setTitle('');
     setTitle(picked.length === 1 ? picked[0].title : `${picked[0].title} 외 ${picked.length - 1}편`);
   }, [picked, titleTouched]);

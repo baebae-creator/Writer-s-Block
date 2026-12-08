@@ -84,6 +84,8 @@ export default function Shelf() {
 
   // 지금 해야 할 단계: 덜 썼으면 쓰기, 다 썼으면 엮기, 공개했으면 내보내기.
   const stepOf = (b: MyBook) => {
+    // 편지는 목차·장 흐름이 없다. 책 홈(편지 화면)으로 간다.
+    if (b.genre === 'letter') return '/book/[id]';
     if (b.status === 'published' || b.status === 'done') return '/book/[id]/publish';
     const p = progress[b.id];
     if (!p || p.written < p.total) return '/book/[id]/toc';
@@ -279,9 +281,21 @@ export default function Shelf() {
       {isAdmin ? <Button label="운영 화면" onPress={() => router.push('/admin')} style={{ marginTop: space.md }} /> : null}
       <Button
         variant="secondary"
+        label="알림 설정 · 이어쓰기 알림 받기"
+        onPress={() => router.push('/notifications')}
+        style={{ marginTop: space.md }}
+      />
+      <Button
+        variant="secondary"
+        label="튜토리얼 다시 보기"
+        onPress={() => router.push('/onboarding?replay=1')}
+        style={{ marginTop: space.sm }}
+      />
+      <Button
+        variant="secondary"
         label="의견 보내기 · 오류 신고"
         onPress={() => router.push('/feedback')}
-        style={{ marginTop: space.md }}
+        style={{ marginTop: space.sm }}
       />
       <Button variant="secondary" label="로그아웃" style={{ marginTop: space.xl }} onPress={() => supabase.auth.signOut()} />
       <Text

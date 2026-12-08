@@ -5,15 +5,21 @@ import {
 } from '@expo-google-fonts/noto-sans-kr';
 import { NotoSerifKR_400Regular, NotoSerifKR_700Bold } from '@expo-google-fonts/noto-serif-kr';
 import { useFonts } from 'expo-font';
-import { SplashScreen, Stack } from 'expo-router';
+import * as Notifications from 'expo-notifications';
+import { router, SplashScreen, Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import { BackButton } from '../components/BackButton';
 import { AuthProvider, useAuth } from '../lib/auth';
+import { hasSeenOnboarding } from '../lib/onboarding';
 import { initPurchases } from '../lib/purchases';
+import { configureNotificationHandler, ensureAndroidChannel, permissionState, registerPush } from '../lib/push';
 import { colors, fonts } from '../lib/theme';
 
 SplashScreen.preventAutoHideAsync();
+// 앱이 앞에 떠 있을 때도 알림을 보여 준다.
+configureNotificationHandler();
 
 function RootStack() {
   const { session, loading } = useAuth();
@@ -25,16 +31,55 @@ function RootStack() {
     NotoSansKR_700Bold,
   });
   const ready = fontsLoaded && !loading;
+  const [onboarded, setOnboarded] = useState<boolean | null>(null);
+  const onboardingShown = useRef(false);
 
   useEffect(() => {
     if (ready) SplashScreen.hideAsync();
   }, [ready]);
+
+  // 처음 한 번만 3장 튜토리얼을 보여 준다(서재에서 '다시 보기' 가능).
+  useEffect(() => {
+    hasSeenOnboarding().then(setOnboarded).catch(() => setOnboarded(true));
+  }, []);
+  useEffect(() => {
+    if (!ready || !session || onboarded !== false || onboardingShown.current) return;
+    onboardingShown.current = true;
+    const timer = setTimeout(() => router.push('/onboarding'), 80);
+    return () => clearTimeout(timer);
+  }, [ready, session, onboarded]);
 
   // 결제 계정을 로그인 사용자와 연결(로그아웃하면 해제)
   const userId = session?.user.id ?? null;
   useEffect(() => {
     initPurchases(userId);
   }, [userId]);
+
+  // 이미 알림을 허용한 기기면 토큰만 조용히 갱신한다(앱을 열 때 권한 창을 띄우지 않는다).
+  useEffect(() => {
+    if (Platform.OS === 'web' || !userId) return;
+    let alive = true;
+    (async () => {
+      await ensureAndroidChannel().catch(() => undefined);
+      const state = await permissionState().catch(() => 'undetermined' as const);
+      if (!alive || state !== 'granted') return;
+      await registerPush(userId).catch(() => undefined);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [userId]);
+
+  // 알림을 누르면 그 책으로 바로 간다.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const path = response.notification.request.content.data?.path;
+      if (typeof path !== 'string') return;
+      if (path.startsWith('/book/') || path.startsWith('/(tabs)')) router.push(path as never);
+    });
+    return () => sub.remove();
+  }, []);
 
   if (!ready) return null;
 
@@ -60,6 +105,10 @@ function RootStack() {
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="book/[id]/index" options={{ headerShown: false }} />
         <Stack.Screen name="book/[id]/toc" options={{ title: '목차 짜기' }} />
+        <Stack.Screen name="onboarding" options={{ headerShown: false }} />
+        <Stack.Screen name="book/[id]/talk" options={{ title: '관심법 인터뷰' }} />
+        <Stack.Screen name="book/[id]/letter" options={{ title: '편지 쓰기' }} />
+        <Stack.Screen name="book/[id]/sheet" options={{ title: '설정 시트' }} />
         <Stack.Screen name="book/[id]/style" options={{ title: '문체 정하기' }} />
         <Stack.Screen name="book/[id]/interview" options={{ title: '인터뷰' }} />
         <Stack.Screen name="book/[id]/materials" options={{ title: '소재 카드' }} />
@@ -74,6 +123,7 @@ function RootStack() {
         <Stack.Screen name="delete-account" options={{ title: '계정 삭제' }} />
         <Stack.Screen name="feedback" options={{ title: '의견 보내기', presentation: 'modal' }} />
         <Stack.Screen name="admin" options={{ title: '운영' }} />
+        <Stack.Screen name="notifications" options={{ title: '알림' }} />
       </Stack.Protected>
       {/* 로그인하지 않은 사람만 보는 화면 */}
       <Stack.Protected guard={!session}>

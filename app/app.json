@@ -31,7 +31,7 @@
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE"
       ],
-      "versionCode": 9
+      "versionCode": 10
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -55,6 +55,14 @@
           "photosPermission": "책 표지에 넣을 사진을 고르려면 사진 접근이 필요해요.",
           "cameraPermission": false,
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#D85A3A",
+          "defaultChannel": "default"
         }
       ]
     ],

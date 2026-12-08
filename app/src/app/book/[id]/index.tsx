@@ -9,6 +9,8 @@ import { TocSheet } from '../../../components/TocSheet';
 import { ErrorText, Loading, Screen } from '../../../components/ui';
 import { genreName } from '../../../lib/genres';
 import { unitOf } from '../../../lib/lengths';
+import { whoOf, type LetterProfile } from '../../../lib/letter';
+import { sheetSummary } from '../../../lib/novelSheet';
 import {
   charCount,
   deleteChapter,
@@ -23,7 +25,10 @@ import {
 import { supabase } from '../../../lib/supabase';
 import { colors, fonts, radius, space, type } from '../../../lib/theme';
 
-type Book = { id: string; title: string; genre: string; one_liner: string; status: string };
+type Book = {
+  id: string; title: string; genre: string; one_liner: string; status: string;
+  subtitle: string; letter_profile: LetterProfile | null; novel_sheet: unknown; goal_chapters: number | null;
+};
 
 // 원고 — 책 한 권이 처음부터 끝까지 한 흐름으로 보인다. 장 제목은 본문 사이의 소제목이다.
 // 읽다가 문단을 누르면 그 자리에서 고치고(AI 다듬기·늘리기·다시 쓰기), 목차는 저절로 생긴다.
@@ -40,7 +45,7 @@ export default function Manuscript() {
 
   const load = useCallback(async () => {
     const [{ data: b, error: e }, { data: cs, error: ce }] = await Promise.all([
-      supabase.from('books').select('id,title,genre,one_liner,status').eq('id', id).single(),
+      supabase.from('books').select('id,title,genre,one_liner,status,subtitle,letter_profile,novel_sheet,goal_chapters').eq('id', id).single(),
       supabase.from('chapters').select('id,no,title,content,author_retention').eq('book_id', id).order('no'),
     ]);
     if (e || !b) return setError(e?.message ?? '책을 찾을 수 없습니다.');
@@ -56,6 +61,81 @@ export default function Manuscript() {
   );
 
   if (!book) return <Screen>{error ? <ErrorText message={error} /> : <Loading />}</Screen>;
+
+  // 편지는 책의 목차·장 흐름을 쓰지 않는다. 한 사람에게 보내는 한 통이 전부다.
+  if (book.genre === 'letter') {
+    const letter = chapters[0];
+    const who = whoOf(book.letter_profile);
+    const tone = book.letter_profile?.tone === 'jondae' ? '존댓말' : '반말';
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top', 'left', 'right']}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.sm, paddingVertical: space.xs, borderBottomWidth: 1, borderColor: colors.line }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="뒤로" onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ fontSize: 22, color: colors.ink }}>‹</Text>
+          </Pressable>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text numberOfLines={1} style={{ fontFamily: fonts.serif, fontSize: 17, color: colors.ink }}>
+              {book.title}
+            </Text>
+            <Text numberOfLines={1} style={type.small}>
+              {who}에게 · {tone} · 편지
+            </Text>
+          </View>
+        </View>
+
+        <ScrollView contentContainerStyle={{ paddingHorizontal: space.xl, paddingBottom: 120 }}>
+          {letter?.content.trim() ? (
+            <View style={{ marginTop: space.xl }}>
+              <Text style={{ fontFamily: fonts.serif, fontSize: 24, lineHeight: 34, color: colors.ink, marginBottom: space.md }}>
+                {letter.title}
+              </Text>
+              <Text style={{ fontFamily: fonts.serifRegular, fontSize: 16, lineHeight: 31, color: colors.ink }}>
+                {letter.content.slice(0, 700)}
+                {letter.content.length > 700 ? '…' : ''}
+              </Text>
+              <Text style={[type.small, { marginTop: space.lg }]}>
+                {letter.content.replace(/\s/g, '').length.toLocaleString()}자 · 다 쓴 편지는 직접 고칠 수 있어요
+              </Text>
+            </View>
+          ) : (
+            <View style={{ marginTop: space.xxl }}>
+              <Text style={type.title}>{who}에게 쓰는 편지</Text>
+              <Text style={[type.body, { marginTop: space.sm }]}>
+                받는 사람과 둘만 아는 기억을 적으면, 상투적인 말 없이 한 통으로 써 드려요.
+              </Text>
+            </View>
+          )}
+
+          {book.letter_profile?.purpose || book.letter_profile?.occasion ? (
+            <Text style={[type.small, { marginTop: space.md }]}>
+              {[book.letter_profile?.purpose, book.letter_profile?.occasion].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+        </ScrollView>
+
+        <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.xl, backgroundColor: colors.paper, borderTopWidth: 1, borderColor: colors.line, gap: space.sm }}>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push({ pathname: '/book/[id]/letter', params: { id: book.id, step: 'write' } })}
+            style={{ height: 52, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <Text style={{ fontFamily: fonts.sansBold, fontSize: 16, color: colors.white }}>
+              {letter?.content.trim() ? '편지 고치기' : '편지 쓰기'}
+            </Text>
+          </Pressable>
+          {letter?.content.trim() ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push({ pathname: '/book/[id]/cover', params: { id: book.id } })}
+              style={{ height: 46, borderRadius: radius.md, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Text style={{ fontFamily: fonts.sansBold, fontSize: 14, color: colors.ink }}>표지 · 내보내기</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </SafeAreaView>
+    );
+  }
 
   const unit = unitOf(book.genre);
   const total = chapters.reduce((n, c) => n + charCount(c.content), 0);
@@ -163,6 +243,32 @@ export default function Manuscript() {
 
       <ScrollView ref={scroll} contentContainerStyle={{ paddingHorizontal: space.xl, paddingBottom: 140 }} keyboardShouldPersistTaps="handled">
         <BookStepBar bookId={book.id} active="write" />
+
+        {book.genre === 'novel' ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => router.push({ pathname: '/book/[id]/sheet', params: { id: book.id } })}
+            style={({ pressed }) => ({
+              backgroundColor: colors.white,
+              borderWidth: 1,
+              borderColor: colors.line,
+              borderRadius: radius.lg,
+              padding: space.md,
+              marginBottom: space.md,
+              opacity: pressed ? 0.75 : 1,
+            })}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <View style={{ flex: 1 }}>
+                <Text style={[type.label, { fontFamily: fonts.sansBold }]}>설정 시트</Text>
+                <Text style={[type.small, { marginTop: 2 }]}>
+                  {sheetSummary(book.novel_sheet) ?? '세계관·인물·떡밥을 정해 두면 20장이 지나도 흐름이 유지돼요'}
+                </Text>
+              </View>
+              <Text style={[type.small, { color: colors.accent, fontFamily: fonts.sansBold }]}>열기 ›</Text>
+            </View>
+          </Pressable>
+        ) : null}
 
         {!chapters.length ? (
           <View style={{ paddingVertical: space.xxl }}>

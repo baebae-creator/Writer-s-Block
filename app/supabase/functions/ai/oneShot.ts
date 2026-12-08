@@ -1024,7 +1024,7 @@ export const aiPlanUser = (text: string, genre: string, style?: string) =>
   [
     `장르: ${genreLabel(genre)}`,
     style?.trim() ? `스타일 요청(이 결을 따를 것): ${style.trim()}` : '',
-    `독자가 적은 글:\n${text.slice(0, 3000)}`,
+    `독자가 적은 글:\n${text.slice(0, 8000)}`,
   ].filter(Boolean).join('\n');
 
 // ---------------------------------------------------------------- 글맛(모든 장르 공통)
@@ -1149,7 +1149,7 @@ export function aiChapterUser(input: {
     input.logline ? `한 줄 소개: ${input.logline}` : '',
     input.style?.trim() ? `스타일 요청(이 결을 따를 것): ${input.style.trim()}` : '',
     `전체 구성:\n${list}`,
-    `독자가 적은 글:\n${input.text.slice(0, 3000)}`,
+    `독자가 적은 글:\n${input.text.slice(0, 8000)}`,
     task,
     ask,
   ].filter(Boolean).join('\n\n');

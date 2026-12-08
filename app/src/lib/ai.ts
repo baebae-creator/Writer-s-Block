@@ -1,6 +1,7 @@
 // AI 라우터(Edge Function 'ai') 호출. 모델 선택·한도·기록은 서버가 한다.
 import type { MaterialType } from './genreData';
 import type { Question } from './interviewBank';
+import type { NovelSheet } from './novelSheet';
 import { supabase } from './supabase';
 
 export type InterviewStep = {
@@ -56,6 +57,44 @@ async function codeFrom(error: unknown): Promise<(Error & { code: string }) | nu
 export const nextInterviewStep = (bookId: string) =>
   call<InterviewStep>({ mode: 'interview', book_id: bookId });
 
+// 관심법 인터뷰: 한 번에 질문 하나. 답장을 보내면 그 답을 읽고 다음 질문 하나를 만든다.
+export type TalkQuestion = { id: string; no: number; text: string; focus: string; generation_id?: string | null; model?: string };
+export type TalkStep = {
+  question: TalkQuestion | null;
+  progress: { answered: number; target: number };
+  done: boolean;
+  ai: 'on' | 'off';
+  closing?: string;
+  notice?: string;
+};
+
+export const talkStep = (
+  bookId: string,
+  options: { answer?: string; questionId?: string; question?: string; more?: boolean } = {},
+) =>
+  call<TalkStep>({
+    mode: 'talk',
+    book_id: bookId,
+    answer: options.answer,
+    question_id: options.questionId,
+    question: options.question,
+    more: options.more,
+  });
+
+// 편지: 인터뷰에서 모은 실제 기억만으로 한 통을 쓴다(상투적 AI 문구 금지).
+export type LetterResult = {
+  content: string;
+  title: string;
+  chapter_no: number;
+  model: string;
+  saved: boolean;
+  notice?: string;
+  ai: 'on' | 'off';
+};
+
+export const writeLetter = (bookId: string) =>
+  call<LetterResult>({ mode: 'letter', book_id: bookId });
+
 export const writingHelp = (bookId: string, mode: 'coach' | 'continue' | 'polish', text: string, chapterId?: string) =>
   call<WritingHelp>({ mode, book_id: bookId, text, chapter_id: chapterId });
 
@@ -65,6 +104,10 @@ export type ParagraphAction = 'para_polish' | 'para_expand' | 'para_rewrite' | '
 
 export const paragraphHelp = (bookId: string, action: ParagraphAction, text: string, chapterId: string, context = '') =>
   call<WritingHelp>({ mode: action, book_id: bookId, text, chapter_id: chapterId, context });
+
+// 방금 쓴 부분 다듬기: 전체를 다시 쓰지 않고, 지시가 닿은 부분만 고친 수정본을 받는다.
+export const reviseText = (bookId: string, chapterId: string | undefined, text: string, instruction: string) =>
+  call<WritingHelp>({ mode: 'revise', book_id: bookId, chapter_id: chapterId, text, direction: instruction });
 
 export type DraftCard = { type: MaterialType; title: string; content: string; tags: string[]; source: string };
 
@@ -184,10 +227,12 @@ export type ChapterWrite = {
   written: number;
   total: number;
   next_no: number | null;
+  next_title?: string | null;
   done: boolean;
   model: string;
   ai: 'on' | 'off';
   notice?: string;
+  sheet?: NovelSheet | null;
 };
 
 export const writeChapter = (

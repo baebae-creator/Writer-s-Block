@@ -21,7 +21,7 @@ import {
   aiChapterSystem, aiChapterUser, aiContinueChapterSystem, aiContinueChapterUser,
   aiContinuePlanSystem, aiContinuePlanUser, aiPlanSystem, aiPlanUser,
   aiToneSystem, aiToneUser, aiReviseSystem, aiReviseUser, clicheHits, CRAFT,
-  cleanChapter, composeDraft, outlineFromText, parsePlan, type Draft,
+  cleanChapter, composeDraft, genreLabel, outlineFromText, parsePlan, type Draft,
 } from './oneShot.ts';
 
 const CORS = {
@@ -30,8 +30,8 @@ const CORS = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type Mode = 'interview' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot' | 'continue_book' | 'plan_toc' | 'write_chapter'
-  | 'para_polish' | 'para_expand' | 'para_rewrite' | 'para_continue';
+type Mode = 'interview' | 'talk' | 'material' | 'coach' | 'continue' | 'polish' | 'one_shot' | 'continue_book' | 'plan_toc' | 'write_chapter'
+  | 'letter' | 'revise' | 'para_polish' | 'para_expand' | 'para_rewrite' | 'para_continue';
 type BookMetaBody = { title?: string; subtitle?: string; logline?: string };
 type Body = {
   mode: Mode; book_id: string; text?: string; chapter_id?: string; genre?: string;
@@ -42,9 +42,11 @@ type Body = {
   chapter_no?: number;
   // 문단 도구: 고칠 문단 앞에 오는 글(말투·흐름을 잇는 데만 쓴다)
   context?: string;
+  // 관심법 인터뷰(talk): 방금 받은 질문과 독자의 답장
+  question?: string; question_id?: string; answer?: string; more?: boolean;
 };
-const MODES: Mode[] = ['interview', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book', 'plan_toc', 'write_chapter',
-  'para_polish', 'para_expand', 'para_rewrite', 'para_continue'];
+const MODES: Mode[] = ['interview', 'talk', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book', 'plan_toc', 'write_chapter',
+  'letter', 'revise', 'para_polish', 'para_expand', 'para_rewrite', 'para_continue'];
 
 const CHEAP = Deno.env.get('AI_CHEAP_MODEL') ?? 'claude-haiku-5-5';
 const PREMIUM = Deno.env.get('AI_PREMIUM_MODEL') ?? 'claude-sonnet-5-5';
@@ -91,7 +93,7 @@ Deno.serve(async (req) => {
   // RLS 덕분에 본인 책만 읽힌다
   const { data: book } = await db
     .from('books')
-    .select('id,genre,title,subtitle,logline,one_liner,assist_level,voice_profile,style_prompt_id,style_ref_ids,cover_style,cover_primary,cover_secondary')
+    .select('id,genre,title,subtitle,logline,one_liner,assist_level,voice_profile,style_prompt_id,style_ref_ids,cover_style,cover_primary,cover_secondary,letter_profile,novel_sheet,goal_chapters')
     .eq('id', body.book_id)
     .maybeSingle();
   if (!book) return json({ error: '책을 찾을 수 없습니다.' }, 404);
@@ -101,6 +103,9 @@ Deno.serve(async (req) => {
 
   try {
     if (body.mode === 'interview') return json(await interview(db, user.id, book, style));
+    if (body.mode === 'talk') return json(await talk(db, user.id, book, style, body));
+    if (body.mode === 'letter') return json(await writeLetter(db, user.id, book, style, body));
+    if (body.mode === 'revise') return json(await revisePart(db, user.id, book, style, body));
     if (body.mode === 'material') return json(await materials(db, user.id, book, style));
     if (body.mode === 'one_shot') return json(await oneShot(db, user.id, book, style, body));
     if (body.mode === 'continue_book') return json(await continueBook(db, user.id, book, style, body));
@@ -150,12 +155,23 @@ Deno.serve(async (req) => {
 });
 
 // ---------------------------------------------------------------- 문체
+type LetterProfile = {
+  relation?: string; relationLabel?: string; recipient?: string; nickname?: string;
+  tone?: 'banmal' | 'jondae'; purpose?: string; occasion?: string;
+  places?: string; habits?: string; gratitude?: string; apology?: string; unsaid?: string;
+  length?: 'short' | 'long';
+};
+type SheetCharacter = { name?: string; role?: string; want?: string; speech?: string };
+type SheetThread = { text?: string; status?: 'open' | 'paid'; planted?: string };
+type NovelSheet = { world?: string; characters?: SheetCharacter[]; threads?: SheetThread[]; notes?: string };
+
 type Book = {
   id: string; genre: string; title: string; one_liner: string; assist_level: string;
   subtitle: string | null; logline: string | null;
   cover_style: string | null; cover_primary: string | null; cover_secondary: string | null;
   voice_profile: { rules?: string[]; sample_sentences?: string[]; style_brief?: string } | null;
   style_prompt_id: string | null; style_ref_ids: string[];
+  letter_profile: LetterProfile | null; novel_sheet: NovelSheet | null; goal_chapters: number | null;
 };
 type Style = { promptId: string | null; instruction: string; refIds: string[] };
 
@@ -388,6 +404,334 @@ async function interview(db: SupabaseClient, userId: string, book: Book, style: 
   };
 }
 
+// ------------------------------------------------------------------ 관심법 인터뷰(talk)
+//
+// 고정 질문지를 한 번에 쏟지 않는다. 독자가 톡 답장하듯 한두 문장을 보내면,
+// 그 안의 감정 낱말·구체적 명사·말하지 않은 것(행간)을 읽어 다음 질문 하나만 만든다.
+// 답은 interview_answers에 t-1, t-2 …로 그대로 쌓이고, 소재 카드·편지·원고의 재료가 된다.
+// AI가 없거나 한도면 질문 은행으로 이어 간다(흐름이 끊기지 않게).
+type TalkRow = { question_id: string; question: string; answer: string; created_at: string };
+
+const TALK_TARGET: Record<string, number> = { letter: 10, novel: 12, memoir: 11 };
+const talkTarget = (genre: string) => TALK_TARGET[genre] ?? 9;
+
+const TALK_SYSTEM = [
+  '너는 경험서재의 인터뷰어다. 독자가 톡 답장하듯 짧게 답해도 그 안에서 책의 재료를 캐낸다.',
+  '직전 답에서 셋 중 하나를 골라 묻는다: (1) 감정이 드러난 낱말, (2) 구체적 명사(사람·장소·사물·시간), (3) 말하지 않고 지나간 것(행간).',
+  '질문은 장면이나 속마음으로 한 걸음 더 들어간다. 예: "그때 상대방 표정은 어땠어요?", "그 말을 들었을 때 제일 먼저 스친 생각은 뭐였어요?"',
+  '평가·조언·요약·위로·감탄을 하지 않는다. 질문은 정확히 한 문장, 60자 이내, 존댓말.',
+  '독자가 쓴 낱말을 그대로 인용해 묻는다. 이미 물은 것을 다시 묻지 않는다. 답을 대신 지어내지 않는다.',
+  '답이 아주 짧으면 부담을 낮춰, 그때 있었던 일 하나만 묻는다.',
+  '출력은 질문 한 문장만. 따옴표·번호·설명·이모지를 붙이지 않는다.',
+].join('\n');
+
+const TALK_LETTER = [
+  '이 인터뷰는 편지의 재료를 모은다. 받는 사람의 표정·목소리·버릇, 둘만 아는 장소와 사건, 고맙거나 미안했던 구체적 장면을 묻는다.',
+  '마지막 두 질문은 “쑥스러워서 못 했던 말”과 “지금 그 사람에게 가장 먼저 하고 싶은 말”로 향하게 한다.',
+].join('\n');
+
+const FOCUS_CYCLE = ['장면', '표정', '속마음', '말', '의미'];
+
+const FALLBACK_TALK = [
+  '그 일이 있던 날, 가장 먼저 눈에 들어온 것은 뭐였어요?',
+  '그때 옆에 있던 사람은 어떤 표정이었어요?',
+  '그 말을 듣고 제일 먼저 든 생각은 뭐였어요?',
+  '그 순간 손에 쥐고 있던 것, 들리던 소리가 기억나요?',
+  '지금 그 장면을 떠올리면 처음과 무엇이 달라 보여요?',
+  '그때 하지 못한 말이 있다면 한마디만 적어 볼까요?',
+  '그 일 뒤로 생긴 버릇이나 원칙이 있나요?',
+  '그 사람에게 지금 가장 먼저 하고 싶은 말은 뭐예요?',
+  '이 이야기를 들을 사람에게 남기고 싶은 장면 하나는요?',
+];
+
+async function threadOf(db: SupabaseClient, bookId: string): Promise<TalkRow[]> {
+  const { data } = await db.from('interview_answers')
+    .select('question_id,question,answer,created_at').eq('book_id', bookId)
+    .like('question_id', 't-%').order('created_at');
+  return (data ?? []) as TalkRow[];
+}
+
+const noOf = (id: string) => {
+  const n = Number(String(id).replace(/^t-/, ''));
+  return Number.isFinite(n) ? n : 0;
+};
+
+function letterDataBlock(profile: LetterProfile | null): string {
+  if (!profile) return '';
+  const rows = [
+    profile.relationLabel || profile.relation ? `받는 사람: ${profile.relationLabel ?? profile.relation}` : '',
+    profile.recipient ? `호칭: ${profile.recipient}` : '',
+    profile.nickname ? `애칭: ${profile.nickname}` : '',
+    profile.tone ? `말투: ${profile.tone === 'banmal' ? '반말' : '존댓말'}` : '',
+    profile.purpose || profile.occasion ? `계기: ${[profile.purpose, profile.occasion].filter(Boolean).join(' · ')}` : '',
+    profile.places ? `둘만 아는 장소·사건: ${profile.places}` : '',
+    profile.habits ? `상대의 작은 습관·말투: ${profile.habits}` : '',
+    profile.gratitude ? `고마웠던 순간: ${profile.gratitude}` : '',
+    profile.apology ? `미안했던 순간: ${profile.apology}` : '',
+    profile.unsaid ? `쑥스러워 못 한 말: ${profile.unsaid}` : '',
+  ].filter(Boolean);
+  return rows.length ? `[편지 설정 — 이 사람과 이 말들로만 쓴다]\n${rows.join('\n')}` : '';
+}
+
+// 질문 은행으로 이어 가기: 이미 답한 질문은 건너뛴다.
+function bankQuestion(genre: string, answered: Set<string>, index: number): { id: string; text: string } {
+  const all = stagesFor(genre).flatMap((s) => s.questions).filter((q) => !answered.has(q.id));
+  const first = all.find((q) => !q.id.startsWith('f-') && q.text.trim());
+  if (first) return first;
+  const text = FALLBACK_TALK[index % FALLBACK_TALK.length];
+  return { id: `f-talk-${index}`, text };
+}
+
+async function talk(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const target = talkTarget(book.genre);
+  // 1) 방금 받은 답장을 그대로 저장한다(질문 문장도 함께).
+  const answer = (body.answer ?? '').trim();
+  if (answer && body.question?.trim() && body.question_id?.trim()) {
+    const qid = body.question_id.trim().slice(0, 40);
+    const { error } = await db.from('interview_answers').upsert(
+      { book_id: book.id, question_id: qid, question: body.question.trim().slice(0, 300), answer: answer.slice(0, 4000) },
+      { onConflict: 'book_id,question_id' },
+    );
+    if (error) console.error('talk save', error);
+  }
+
+  const thread = await threadOf(db, book.id);
+  const answered = thread.filter((row) => row.answer.trim()).length;
+  const done = answered >= target && !body.more;
+
+  const { data: allAnswers } = await db.from('interview_answers')
+    .select('question_id').eq('book_id', book.id);
+  const seen = new Set((allAnswers ?? []).map((a: { question_id: string }) => a.question_id));
+  const nextNo = Math.max(0, ...thread.map((row) => noOf(row.question_id))) + 1;
+  const focus = FOCUS_CYCLE[(nextNo - 1) % FOCUS_CYCLE.length];
+
+  if (done) {
+    return {
+      question: null,
+      progress: { answered, target },
+      done: true,
+      ai: AI_ON ? 'on' : 'off',
+      closing: book.genre === 'letter'
+        ? '이제 이 말들로 편지를 쓸 수 있어요. 쓰고 나서 직접 고쳐도 됩니다.'
+        : '이제 이 장면들로 첫 장을 쓸 수 있어요. 더 이야기하고 싶으면 계속 답해도 됩니다.',
+    };
+  }
+
+  const last = thread.filter((row) => row.answer.trim()).slice(-1)[0] as TalkRow | undefined;
+  const letter = book.genre === 'letter';
+  const fallback = bankQuestion(book.genre, seen, nextNo);
+
+  if (!AI_ON || !(await underLimit(db, userId))) {
+    return {
+      question: { id: `t-${nextNo}`, no: nextNo, text: fallback.text, focus },
+      progress: { answered, target },
+      done: false,
+      ai: AI_ON ? 'on' : 'off',
+      notice: AI_ON ? '오늘 AI 한도를 다 써서 기본 질문으로 이어 갑니다.' : undefined,
+    };
+  }
+
+  const history = thread.slice(-6).map((row, i) => {
+    const n = Math.max(1, thread.length - 6 + i + 1);
+    return `Q${n}. ${row.question}\nA${n}. ${row.answer.slice(0, 500)}`;
+  }).join('\n\n');
+  const system = [
+    TALK_SYSTEM,
+    letter ? TALK_LETTER : '',
+    style.instruction,
+    style.instruction ? '위 문체 규칙은 질문의 말투에도 적용한다(평가하지 않고, 짧게).' : '',
+  ].filter(Boolean).join('\n\n');
+  const user = [
+    `장르: ${genreLabel(book.genre)}`,
+    `작품: ${book.title}`,
+    book.one_liner ? `독자가 처음 적은 글: ${book.one_liner.slice(0, 400)}` : '',
+    letterDataBlock(book.letter_profile),
+    answered ? `[지금까지의 대화]\n${history}` : '',
+    `[이번 질문 ${nextNo}/${target} — 이 중 하나를 여는 질문] ${focus}`,
+    last && last.answer.trim().length <= 12 ? '직전 답이 아주 짧았다. 부담을 낮춰 그때 있었던 일 하나만 묻는다.' : '',
+    '이미 물은 질문: ' + [...thread.map((row) => row.question), fallback.text].join(' / ').slice(0, 900),
+    '질문 한 문장만 출력한다.',
+  ].filter(Boolean).join('\n\n');
+
+  const result = await callLLM('cheap', system, user, 200);
+  if (!result) {
+    return {
+      question: { id: `t-${nextNo}`, no: nextNo, text: fallback.text, focus },
+      progress: { answered, target },
+      done: false,
+      ai: 'off',
+      notice: 'AI 질문을 받지 못해 기본 질문으로 이어 갑니다.',
+    };
+  }
+  const text = result.text.split('\n')[0]
+    .replace(/^["'“”‘’\s\-•]+|["'“”‘’\s]+$/g, '')
+    .replace(/^(질문|Q)\s*\d*\s*[.:)]\s*/, "")
+    .trim().slice(0, 120);
+  if (!text) {
+    return {
+      question: { id: `t-${nextNo}`, no: nextNo, text: fallback.text, focus },
+      progress: { answered, target }, done: false, ai: 'off',
+    };
+  }
+  const generationId = await logGeneration(db, {
+    userId, book, mode: 'interview', style, prompt: system,
+    inputText: answer || last?.answer || book.one_liner, output: text, model: result.model,
+  });
+  return {
+    question: { id: `t-${nextNo}`, no: nextNo, text, focus, generation_id: generationId, model: result.model },
+    progress: { answered, target },
+    done: false,
+    ai: 'on',
+  };
+}
+
+// ------------------------------------------------------------------ 편지(letter)
+// 한 사람에게 보내는 편지 한 통. 인터뷰에서 모은 실제 기억·말투만 재료로 쓴다.
+// 상투적 AI 문구는 금지 목록으로 걸러 내고, 걸리면 한 번 다시 쓴다.
+const LETTER_BANNED = [
+  '빛나는 별', '별처럼', '햇살처럼', '따뜻한 온기', '가슴 한켠', '마음속 깊은 곳',
+  '말로 다 할 수 없', '이루 말할 수 없', '세상에 하나뿐', '세상에 단 하나', '유일한 사람',
+  '영원히', '영원할', '운명', '기적', '천사', '내 전부', '삶의 이유', '소중한 존재',
+  '함께라는 선물', '사랑이라는 이름', '눈부신', '반짝이는', '스며들', '물들었',
+  '시간이 멈춘', '꿈만 같', '꿈결 같', '오글', '콧구멍', '심장이 두근', '가슴이 쿵쾅',
+];
+const letterHits = (text: string) => LETTER_BANNED.filter((word) => text.includes(word));
+
+const LETTER_WRITER = [
+  '너는 편지를 대신 쓰는 사람이 아니라, 그 사람이 이미 한 말을 편지의 순서로 다시 놓는 편집자다.',
+  '구성: 받는 사람을 부르는 첫 줄 → 둘만 아는 장면 하나 → 고맙거나 미안했던 장면 하나 → 쑥스러워 못 했던 말 → 짧은 맺음.',
+  '입력에 있는 사실(이름·호칭·장소·습관·말·사건)만 쓴다. 없는 날짜·장소·사건을 지어내지 않는다. 재료가 적으면 장면 하나를 오래 들여다본다.',
+  '말투 지시를 따른다. 반말이면 반말, 존댓말이면 존댓말. 상대를 부르는 호칭·애칭을 그대로 쓴다.',
+  '다음 표현과 그 변형을 절대 쓰지 않는다: ' + LETTER_BANNED.slice(0, 24).join(', ') + '.',
+  '비유를 쓰지 않는다. 특히 자연(별·햇살·꽃·바다·계절)에 마음을 빗대지 않는다. 감정 이름은 한 번까지만.',
+  '교훈·다짐·약속·“앞으로도 잘할게”로 닫지 않는다. 마지막은 그 사람의 버릇이나 어제의 장면 같은 구체에서 멈춘다.',
+  '문장은 말하듯 짧게. 한 문단은 2~4문장. 편지 본문만 출력하고 제목·설명·따옴표를 붙이지 않는다.',
+].join('\n');
+
+async function writeLetter(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const profile = book.letter_profile ?? {};
+  const { data } = await db.from('interview_answers')
+    .select('question,answer').eq('book_id', book.id).order('created_at');
+  const answers = (data ?? []).filter((a: { answer: string }) => a.answer.trim().length > 0);
+  const who = (profile.recipient || profile.nickname || '그대').trim().slice(0, 20);
+
+  if (!answers.length && !profile.places && !profile.habits && !profile.gratitude && !profile.apology && !profile.unsaid) {
+    return {
+      error: '편지에 담을 재료가 아직 없어요. 받는 사람과 기억을 먼저 적어 주세요.',
+      code: 'letter_empty',
+    };
+  }
+
+  const short = profile.length === 'short';
+  const material = [
+    letterDataBlock(profile),
+    answers.length
+      ? `[인터뷰에서 그 사람이 한 말 — 문장을 그대로 살린다]\n${answers.map((a: { question: string; answer: string }) => `- ${a.answer.trim()}`).join('\n')}`
+      : '',
+  ].filter(Boolean).join('\n\n');
+
+  if (!AI_ON || !(await underLimit(db, userId))) {
+    return {
+      error: AI_ON
+        ? '오늘 AI 한도를 다 써서 편지를 쓰지 못했어요. 내일 다시 시도해 주세요.'
+        : '지금은 AI를 쓸 수 없어 편지를 쓰지 못해요.',
+      code: AI_ON ? 'ai_daily_limit' : 'ai_off',
+    };
+  }
+
+  const system = [
+    LETTER_WRITER,
+    short ? '이번 편지는 짧게, 공백 포함 350~500자, 문단 3개.' : '이번 편지는 공백 포함 650~900자, 문단 4~5개.',
+    profile.tone === 'banmal' ? '말투: 반말. 상대를 “너”라고 부른다.' : '말투: 존댓말. 상대를 “당신” 또는 호칭으로 부른다.',
+    style.instruction,
+  ].filter(Boolean).join('\n\n');
+  const user = [
+    `장르: 편지`,
+    `받는 사람: ${who}`,
+    material,
+    `첫 줄은 “${who}에게”로 시작하지 말고, 그 사람을 부르는 말이나 안부로 시작한다.`,
+  ].filter(Boolean).join('\n\n');
+
+  let content = '';
+  let model = 'rule-based';
+  let notice: string | undefined;
+  const minChars = short ? 280 : 520;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const hints: string[] = [];
+    if (content) {
+      const length = content.replace(/\s/g, '').length;
+      if (length < minChars) {
+        hints.push(`방금 초고는 ${length}자로 너무 짧다. ${short ? '350~500자' : '650~900자'}로, 장면과 그때의 말을 더 구체적으로 넣어 다시 쓴다.`);
+      }
+      const hits = letterHits(content);
+      if (hits.length) hints.push(`금지 표현이 있었다: ${hits.join(', ')}. 그 표현을 지우고 장면·행동으로 바꾼다.`);
+      if (!hints.length) break;
+    }
+    const result = await callLLM('premium', system, user + (hints.length ? `\n\n${hints.join('\n')}` : ''), short ? 1400 : 2000);
+    if (!result) break;
+    const cleaned = cleanLetter(result.text);
+    if (cleaned.length > content.length) {
+      content = cleaned;
+      model = result.model;
+    }
+  }
+
+  if (!content) {
+    return { error: '편지를 쓰지 못했어요. 잠시 후 다시 시도해 주세요.', code: 'letter_failed' };
+  }
+  if (letterHits(content).length) notice = '일부 상투적인 표현이 남았어요. 직접 한 번 고쳐 보세요.';
+
+  const chapterTitle = `${who}에게`;
+  const { data: row, error: chapterError } = await db.from('chapters').upsert({
+    book_id: book.id, no: 1, title: chapterTitle,
+    summary: [profile.purpose, profile.occasion].filter(Boolean).join(' · ').slice(0, 120) || '편지 한 통',
+    content: '', source: 'ai_draft',
+  }, { onConflict: 'book_id,no' }).select('id').single();
+  if (chapterError || !row) {
+    console.error('letter chapter', chapterError);
+    return { error: '편지를 저장하지 못했어요.', code: 'letter_save_failed' };
+  }
+  await logGeneration(db, {
+    userId, book, mode: 'draft', style, prompt: system, inputText: material, output: content, model, chapterId: row.id,
+  });
+  const { error: contentError } = await db.from('chapters')
+    .update({ content, author_text: '', author_retention: 0 }).eq('id', row.id);
+  if (contentError) {
+    console.error('letter content', contentError);
+    return { error: '편지를 저장하지 못했어요.', code: 'letter_save_failed' };
+  }
+
+  const customTitle = String((profile as { customTitle?: string }).customTitle ?? '').trim().slice(0, 60);
+  const { error: bookError } = await db.from('books').update({
+    title: customTitle || `${who}에게 보내는 편지`,
+    subtitle: [profile.purpose, profile.occasion].filter(Boolean).join(' · ').slice(0, 120),
+    status: 'done',
+    goal_chapters: 1,
+  }).eq('id', book.id);
+  if (bookError) console.error('letter book', bookError);
+
+  return {
+    content,
+    title: customTitle || `${who}에게 보내는 편지`,
+    chapter_no: 1,
+    model,
+    saved: !bookError,
+    notice,
+    ai: 'on',
+  };
+}
+
+// 편지 본문 정리: 모델이 붙이는 머리말·따옴표·서명 지시를 걷어 낸다.
+function cleanLetter(raw: string): string {
+  return raw
+    .replace(/^```[a-z]*\n?|\n?```$/g, '')
+    .split('\n')
+    .filter((line) => !/^\s*(제목|편지|본문)\s*[:：]/.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 // ------------------------------------------------------------------ 소재 카드
 // 인터뷰 답변을 카드(장면·인물·감정·통찰·말·사물·사실)로 나눈다. 저장은 저자가 검토한 뒤 앱에서 한다.
 const CARD_TYPES = ['scene', 'person', 'emotion', 'insight', 'quote', 'object', 'fact'];
@@ -553,14 +897,160 @@ function padOutline(outline: OutlineItem[], count: number, fallback: ChapterRow[
   });
 }
 
+// ---------------------------------------------------------------- 소설 설정 시트
+// 세계관·인물·떡밥을 책에 붙여 두고, 매 장 프롬프트에 그대로 넣는다.
+// 20장을 넘어가도 인물의 말투가 바뀌지 않고, 심어 둔 떡밥이 회수된다.
+function sheetBlock(sheet: NovelSheet | null): string {
+  if (!sheet) return '';
+  const chars = (sheet.characters ?? [])
+    .filter((c) => (c.name ?? '').trim())
+    .slice(0, 12)
+    .map((c) => {
+      const bits = [
+        c.role ? `역할: ${c.role}` : '',
+        c.want ? `원하는 것: ${c.want}` : '',
+        c.speech ? `말투: ${c.speech}` : '',
+      ].filter(Boolean);
+      return `- ${c.name}${bits.length ? ` (${bits.join(' / ')})` : ''}`;
+    });
+  const threads = (sheet.threads ?? []).filter((t) => (t.text ?? '').trim()).slice(0, 14);
+  const open = threads.filter((t) => t.status !== 'paid').map((t) => `- (미회수) ${t.text}${t.planted ? ` — ${t.planted}` : ''}`);
+  const paid = threads.filter((t) => t.status === 'paid').map((t) => `- (회수됨) ${t.text}`);
+  if (!sheet.world && !chars.length && !threads.length && !sheet.notes) return '';
+  return [
+    '[작품 설정 시트 — 모든 장에서 이 설정을 어기지 않는다]',
+    sheet.world ? `세계관·배경: ${sheet.world}` : '',
+    chars.length ? `인물:\n${chars.join('\n')}` : '',
+    threads.length ? `떡밥·플롯:\n${[...open, ...paid].join('\n')}` : '',
+    sheet.notes ? `메모: ${sheet.notes}` : '',
+    open.length ? '이번 장에서 미회수 떡밥 중 하나를 자연스럽게 건드리거나, 이미 심은 것을 회수한다. 새 떡밥은 한 개까지만 심는다.' : '',
+  ].filter(Boolean).join('\n');
+}
+
+// 첫 목차를 짜는 소설은 설정 시트도 함께 잡아 둔다(인물·세계관·떡밥).
+async function seedSheet(
+  db: SupabaseClient, userId: string, book: Book, style: Style,
+  text: string, outline: OutlineItem[],
+): Promise<NovelSheet | null> {
+  if (book.genre !== 'novel' || !AI_ON) return null;
+  const base = book.novel_sheet ?? {};
+  if ((base.characters ?? []).length || (base.threads ?? []).length) return base;
+  try {
+    const system = [
+      '너는 장편소설의 설정 담당 편집자다. 독자가 적은 재료와 목차로 시작 설정 시트를 잡는다.',
+      '세계관(시대·장소·규칙), 주요 인물(이름·역할·원하는 것·말투), 떡밥/플롯(독자가 심어 둔 것과 목차에서 심을 것)을 정한다.',
+      '독자가 쓰지 않은 고유명사·사건을 지어내지 않는다. 이름이 없으면 “주인공”, “그 사람”처럼 역할로 적는다.',
+      '떡밥은 3~6개. 각 항목은 어느 장에서 심는지 알 수 있게 적는다.',
+      '출력은 JSON 하나만: {"world":"...","characters":[{"name":"","role":"","want":"","speech":""}],"threads":[{"text":"","status":"open","planted":"1장"}],"notes":""}',
+    ].join('\n');
+    const user = [
+      `작품: ${book.title}`,
+      `[독자가 적은 글]\n${text.slice(0, 2500)}`,
+      `[목차]\n${outline.map((o, i) => `${i + 1}장. ${o.title} — ${o.summary}`).join('\n')}`,
+    ].join('\n\n');
+    const r = await callLLM('cheap', system, user, 1600, true);
+    if (!r) return null;
+    const body = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    const next = cleanSheet(JSON.parse(body) as NovelSheet, base);
+    const { error } = await db.from('books').update({ novel_sheet: next }).eq('id', book.id);
+    if (error) {
+      console.error('seed sheet', error);
+      return null;
+    }
+    await logGeneration(db, {
+      userId, book, mode: 'material', style, prompt: system, inputText: user,
+      output: JSON.stringify(next), model: r.model,
+    });
+    return next;
+  } catch (e) {
+    console.error('seed sheet', e);
+    return null;
+  }
+}
+
+const cleanSheet = (raw: NovelSheet | null | undefined, base: NovelSheet): NovelSheet => {
+  const sheet: NovelSheet = { ...base };
+  if (raw?.world && String(raw.world).trim()) sheet.world = String(raw.world).trim().slice(0, 1200);
+  if (raw?.notes && String(raw.notes).trim()) sheet.notes = String(raw.notes).trim().slice(0, 600);
+  if (Array.isArray(raw?.characters)) {
+    const byName = new Map<string, SheetCharacter>();
+    for (const c of [...(base.characters ?? []), ...raw.characters]) {
+      const name = String(c?.name ?? '').trim().slice(0, 30);
+      if (!name) continue;
+      const prev = byName.get(name) ?? { name };
+      byName.set(name, {
+        name,
+        role: String(c?.role ?? prev.role ?? '').trim().slice(0, 80),
+        want: String(c?.want ?? prev.want ?? '').trim().slice(0, 120),
+        speech: String(c?.speech ?? prev.speech ?? '').trim().slice(0, 120),
+      });
+    }
+    sheet.characters = [...byName.values()].slice(0, 12);
+  }
+  if (Array.isArray(raw?.threads)) {
+    sheet.threads = raw.threads
+      .filter((t) => String(t?.text ?? '').trim())
+      .slice(0, 14)
+      .map((t) => ({
+        text: String(t.text).trim().slice(0, 160),
+        status: t.status === 'paid' ? 'paid' as const : 'open' as const,
+        planted: String(t.planted ?? '').trim().slice(0, 40),
+      }));
+  }
+  return sheet;
+};
+
+// 장을 쓴 뒤 설정 시트를 갱신한다(새 인물·새로 심은 떡밥·회수한 떡밥). 실패해도 글쓰기는 그대로 둔다.
+async function refreshSheet(
+  db: SupabaseClient, userId: string, book: Book, style: Style,
+  chapter: { no: number; title: string; content: string },
+): Promise<NovelSheet | null> {
+  if (!AI_ON) return null;
+  try {
+    const base = book.novel_sheet ?? {};
+    const system = [
+      '너는 장편소설의 설정 담당 편집자다. 작품 설정 시트를 최신 상태로 유지한다.',
+      '새로 쓴 장을 읽고 시트를 갱신한다: 새로 등장한 인물, 새로 심은 떡밥, 회수된 떡밥.',
+      '기존 항목은 장이 바꾸지 않았으면 그대로 둔다. 지어내지 않는다. 본문에 나온 것만 적는다.',
+      'threads는 전체 목록을 다시 낸다(최대 14개). 회수된 것은 status를 "paid"로 바꾼다.',
+      '출력은 JSON 하나만: {"world":"...","characters":[{"name":"","role":"","want":"","speech":""}],"threads":[{"text":"","status":"open|paid","planted":"3장"}],"notes":""}',
+    ].join('\n');
+    const user = [
+      `작품: ${book.title}`,
+      book.logline || book.one_liner ? `한 줄 소개: ${(book.logline || book.one_liner).slice(0, 300)}` : '',
+      `[지금 시트]\n${JSON.stringify(base).slice(0, 3500)}`,
+      `[새로 쓴 장]\n${chapter.no}장. ${chapter.title}\n${chapter.content.slice(0, 3000)}`,
+    ].filter(Boolean).join('\n\n');
+    const r = await callLLM('cheap', system, user, 1600, true);
+    if (!r) return null;
+    const body = r.text.slice(r.text.indexOf('{'), r.text.lastIndexOf('}') + 1);
+    const parsed = JSON.parse(body) as NovelSheet;
+    const next = cleanSheet(parsed, base);
+    const { error } = await db.from('books').update({ novel_sheet: next }).eq('id', book.id);
+    if (error) {
+      console.error('sheet save', error);
+      return null;
+    }
+    await logGeneration(db, {
+      userId, book, mode: 'material', style, prompt: system, inputText: user,
+      output: JSON.stringify(next), model: r.model, chapterId: undefined,
+    });
+    return next;
+  } catch (e) {
+    console.error('sheet refresh', e);
+    return null;
+  }
+}
+
 // 새 작품의 설계도(제목·부제·한 줄 소개·장 제목). 실패하면 null.
-async function planNew(genre: string, count: number, text: string, stylePrompt: string, feedback = '') {
+async function planNew(genre: string, count: number, text: string, stylePrompt: string, feedback = '', sheet = '') {
   const unit = unitOf(genre);
   // 장이 많으면 JSON이 길어져 중간에 잘리곤 했다(잘리면 읽지 못해 규칙 기반 목차로 떨어졌다). 넉넉히 준다.
   const maxTokens = Math.min(8000, 1200 + count * 160);
   for (let attempt = 0; attempt < 2; attempt++) {
     const user = [
       aiPlanUser(text, genre, stylePrompt),
+      sheet,
       feedback.trim() ? `저자의 요청(이번에는 이 점을 반드시 반영한다): ${feedback.trim()}` : '',
     ].filter(Boolean).join('\n\n');
     const r = await callLLM(
@@ -581,12 +1071,13 @@ async function planNew(genre: string, count: number, text: string, stylePrompt: 
 // 이어 붙일 장들의 제목·한 줄 요약. 실패하면 마지막 장의 문장에서 제목만 빌려 온다(새 사건을 지어내지 않는다).
 async function planContinuation(
   genre: string, count: number,
-  input: { genre: string; title: string; logline: string; tone: string; tail: string; existingTitles: string[]; direction: string },
+  input: { genre: string; title: string; logline: string; tone: string; tail: string; existingTitles: string[]; direction: string; sheet?: string },
 ): Promise<OutlineItem[]> {
   const unit = unitOf(genre);
   const maxTokens = Math.min(4000, 700 + count * 90);
   for (let attempt = 0; attempt < 2; attempt++) {
-    const r = await callLLM('cheap', aiContinuePlanSystem(count, genre), aiContinuePlanUser(input), maxTokens, true);
+    const user = [aiContinuePlanUser(input), input.sheet ?? ''].filter(Boolean).join('\n\n');
+    const r = await callLLM('cheap', aiContinuePlanSystem(count, genre), user, maxTokens, true);
     if (!r) continue;
     const plan = parsePlan(r.text, count, unit);
     if (plan?.chapters?.length) return plan.chapters;
@@ -616,6 +1107,7 @@ async function writeChapters(
     direction?: string;
     allowTemplateFill: boolean;
     pro?: boolean;
+    sheet?: string;
   },
 ): Promise<{ prepared: Prepared[]; model: string; notice?: string }> {
   const { genre } = args;
@@ -645,7 +1137,7 @@ async function writeChapters(
           tone: args.tone, tail: args.tail, existingTitles: args.existingTitles,
           items: args.items, no, direction: args.direction, style: args.stylePrompt,
         });
-    return extra ? `${base}\n\n${extra}` : base;
+    return [base, args.sheet ?? '', extra].filter(Boolean).join('\n\n');
   };
 
   const tier = args.pro ? 'pro' : 'premium';
@@ -808,6 +1300,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
   const endNo = Math.min(total, startNo + batch - 1);
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
   const unit = unitOf(genre);
+  const sheet = sheetBlock(book.novel_sheet);
 
   const base = composeDraft(text, genre, total);
   let meta: BookMeta = {
@@ -845,7 +1338,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
     };
   } else {
     if (!sent || sent.length < total) {
-      const planned = await planNew(genre, total, text, stylePrompt);
+      const planned = await planNew(genre, total, text, stylePrompt, '', sheet);
       if (planned) {
         const p = planned.plan;
         meta = {
@@ -888,6 +1381,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
       // 단, AI가 켜져 있는데 실패한 경우에는 채우지 않는다 — 적어 준 문장을 그대로 붙이면 안 되니까.
       allowTemplateFill: !AI_ON && startNo === 1 && total <= 6,
       pro,
+      sheet,
     });
     prepared = wrote.prepared;
     if (wrote.model !== 'rule-based') model = wrote.model;
@@ -927,6 +1421,7 @@ async function continueBook(db: SupabaseClient, userId: string, book: Book, styl
   const endNo = Math.min(total, startNo + batch - 1);
   const direction = (body.direction ?? '').trim().slice(0, 300);
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300) || (book.voice_profile?.style_brief ?? '').slice(0, 300);
+  const sheet = sheetBlock(book.novel_sheet);
   const tail = withContent.slice(-2).map((c) => c.content).join('\n\n').trim().slice(-3500);
   const existingTitles = existing.map((c) => `${c.no}${unit}. ${c.title}`);
   const meta: BookMeta = {
@@ -960,7 +1455,7 @@ async function continueBook(db: SupabaseClient, userId: string, book: Book, styl
   const sent = outlineFromBody(body.outline);
   const outline = sent && sent.length >= add
     ? sent.slice(0, add)
-    : await planContinuation(genre, add, { genre, title: book.title, logline: meta.logline, tone, tail, existingTitles, direction });
+    : await planContinuation(genre, add, { genre, title: book.title, logline: meta.logline, tone, tail, existingTitles, direction, sheet });
 
   // 3) 이번 묶음의 장을 쓴다. 이 작업의 첫 장(spanBase+1) 기준으로 설계도에서 잘라 온다.
   const offset = Math.max(0, startNo - spanBase - 1);
@@ -971,7 +1466,7 @@ async function continueBook(db: SupabaseClient, userId: string, book: Book, styl
   }));
   const wrote = await writeChapters(db, userId, book, style, {
     genre, mode: 'continue', items, meta, sourceText: tail, stylePrompt, tone, tail,
-    existingTitles, direction, allowTemplateFill: false, pro,
+    existingTitles, direction, allowTemplateFill: false, pro, sheet,
   });
   if (wrote.model !== 'rule-based') model = wrote.model;
 
@@ -1008,6 +1503,7 @@ async function planToc(db: SupabaseClient, userId: string, book: Book, style: St
   const text = (body.text ?? '').trim() || book.one_liner.trim() || book.title;
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300);
   const feedback = (body.direction ?? '').trim().slice(0, 300);
+  const sheetText = sheetBlock(book.novel_sheet);
 
   const base = composeDraft(text, genre, total);
   let meta: BookMeta = {
@@ -1025,7 +1521,7 @@ async function planToc(db: SupabaseClient, userId: string, book: Book, style: St
   } else if (!aiAllowed) {
     notice = '오늘 AI 사용 한도를 다 써서 기본 구성으로 목차를 잡았어요. 내일 다시 짜면 AI가 새로 짭니다.';
   } else {
-    const planned = await planNew(genre, total, text, stylePrompt, feedback);
+    const planned = await planNew(genre, total, text, stylePrompt, feedback, sheetText);
     if (planned) {
       aiUsed = true;
       model = planned.model;
@@ -1091,6 +1587,9 @@ async function planToc(db: SupabaseClient, userId: string, book: Book, style: St
     saved: rows.length === total,
     notice,
     ai: aiUsed ? 'on' : 'off',
+    sheet: genre === 'novel'
+      ? await seedSheet(db, userId, book, style, text, outline.slice(0, total))
+      : null,
   };
 }
 
@@ -1105,6 +1604,7 @@ async function writeOneChapter(db: SupabaseClient, userId: string, book: Book, s
   const meta = bookMetaOf(book);
   const stylePrompt = (body.style_prompt ?? '').trim().slice(0, 300) || (book.voice_profile?.style_brief ?? '').slice(0, 300);
   const direction = (body.direction ?? '').trim().slice(0, 300);
+  const sheet = sheetBlock(book.novel_sheet);
   const before = rows.filter((c) => c.no < target.no && c.content.trim());
   const tail = before.slice(-2).map((c) => c.content).join('\n\n').trim().slice(-3500);
   const writtenBefore = rows.filter((c) => c.content.trim()).length;
@@ -1140,6 +1640,7 @@ async function writeOneChapter(db: SupabaseClient, userId: string, book: Book, s
     direction,
     allowTemplateFill: false,
     pro: await proAllowed(db, userId, 'chapter'),
+    sheet,
   });
 
   const prepared = wrote.prepared[0];
@@ -1179,16 +1680,62 @@ async function writeOneChapter(db: SupabaseClient, userId: string, book: Book, s
     ?? rows.find((c) => !c.content.trim() && c.no !== target.no)
     ?? null;
 
+  // 소설이면 이 장으로 설정 시트를 갱신한다(새 인물·새 떡밥·회수한 떡밥).
+  const nextSheet = book.genre === 'novel'
+    ? await refreshSheet(db, userId, book, style, { no: prepared.no, title: prepared.title, content: prepared.content })
+    : null;
+
   return {
     chapter: { no: prepared.no, title: prepared.title, summary: prepared.summary, content: prepared.content },
     written: after,
     total: rows.length,
     next_no: next?.no ?? null,
+    next_title: next?.title ?? null,
     done: after >= rows.length,
     model: wrote.model,
     ai: 'on',
     notice: wrote.notice,
+    sheet: nextSheet,
   };
+}
+
+// ------------------------------------------------------------------ 방금 쓴 부분 다듬기(revise)
+// 장·편지를 쓴 직후, 저자의 한 줄 지시(또는 빠른 칩)로 '지시가 닿은 부분만' 고친다.
+// 전체를 다시 쓰지 않는다: 나머지 문장은 그대로 두고 길이도 거의 같게 유지한다.
+async function revisePart(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
+  const text = (body.text ?? '').trim();
+  const instruction = (body.direction ?? body.question ?? '').trim().slice(0, 300);
+  if (!text) return { error: '다듬을 본문이 필요합니다.' };
+  if (!instruction) return { error: '어떻게 다듬을지 한 줄로 알려 주세요.' };
+  const allowed = await underLimit(db, userId);
+  if (!allowed) return { error: '오늘 AI 한도를 다 썼어요. 내일 다시 다듬을 수 있어요.', code: 'ai_daily_limit' };
+
+  const system = [
+    '너는 방금 쓴 원고를 저자의 한 줄 지시대로 고치는 편집자다.',
+    '지시가 닿은 문장·문단만 고친다. 나머지 문장은 한 글자도 바꾸지 않고 그대로 옮긴다.',
+    '사실·인물·사건·숫자·장소를 바꾸거나 더하지 않는다. 시점·시제·말투도 그대로 둔다.',
+    '길이는 원문의 ±15% 안. 문단 구분(빈 줄)을 유지한다.',
+    '지시가 모호하면 가장 가까운 한 문단만 다듬는다. 전체를 새로 쓰지 않는다.',
+    '상투적인 비유·감정 이름·교훈 문장을 새로 넣지 않는다.',
+    '수정본 전체를 출력한다. 설명·머리말·따옴표·"수정:" 같은 표시를 붙이지 않는다.',
+    style.instruction,
+  ].filter(Boolean).join('\n');
+  const user = [
+    `장르: ${genreLabel(book.genre)}`,
+    `저자의 수정 지시: ${instruction}`,
+    `[방금 쓴 본문 — 이 안에서만 고친다]\n${text.slice(0, 12000)}`,
+  ].join('\n\n');
+
+  const maxTokens = Math.min(4000, 900 + Math.ceil(text.length / 2));
+  const result = await callLLM('premium', system, user, maxTokens);
+  if (!result) return { output: text, generation_id: null, model: 'rule-based', notice: '지금은 AI를 쓸 수 없어 본문을 그대로 두었어요.' };
+  const output = result.text.replace(/^```[a-z]*\n?|\n?```$/g, '').replace(/^["'“”]+|["'“”]+$/g, '').trim();
+  if (!output) return { output: text, generation_id: null, model: result.model, notice: '수정본을 받지 못했어요. 다시 시도해 주세요.' };
+  const generationId = await logGeneration(db, {
+    userId, book, mode: 'polish', style, prompt: system, inputText: `${instruction}\n\n${text}`,
+    output, model: result.model, chapterId: body.chapter_id,
+  });
+  return { output, generation_id: generationId, model: result.model, ai: 'on' };
 }
 
 // ------------------------------------------------------------------ 원고 화면 문단 도구
@@ -1208,6 +1755,7 @@ async function paragraphHelp(db: SupabaseClient, userId: string, book: Book, sty
   const system = [
     '너는 저자의 글쓰기를 돕는 편집자다. 책을 대신 쓰지 않는다. 맡은 문단 하나만 다룬다.',
     task[body.mode] ?? task.para_polish,
+    sheetBlock(book.novel_sheet),
     body.mode === 'para_polish' ? '' : CRAFT,
     '출력은 결과 문단 하나만. 제목·설명·목록·따옴표·"수정:" 같은 머리말을 붙이지 않는다.',
     style.instruction,
