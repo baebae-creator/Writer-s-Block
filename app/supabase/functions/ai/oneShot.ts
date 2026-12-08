@@ -1155,6 +1155,32 @@ export function aiChapterUser(input: {
   ].filter(Boolean).join('\n\n');
 }
 
+// ---------------------------------------------------------------- 인터뷰로 엮기(관심법 인터뷰 → 원고)
+// 답을 이어 붙이면 '대화 기록'이 될 뿐 책이 되지 않는다. 먼저 이야기의 중심과 흐름을 설계하고,
+// 장마다 재료(A번호)를 나눠 장면 하나로 다시 짓는다.
+export const WEAVE_PLAN = [
+  '[재료는 인터뷰 대화(Q/A)다 — 설계 규칙]',
+  '1. 먼저 이 사람이 정말 하고 싶은 말(중심)을 속으로 한 문장 찾는다. 제목·한 줄 소개는 그 중심에서 짓는다.',
+  '2. 장은 질문 순서나 시간순 나열로 놓지 않는다. 가장 강한 장면으로 열고, 흔들림·전환을 거쳐 지금의 자리로 오는 흐름으로 놓는다.',
+  '3. 각 장의 summary는 "중심 장면 한 줄 — 쓸 재료 A번호"로 적는다. 예: "극장을 나오던 밤, 자막 얘기 — A2, A5".',
+  '4. 같은 재료를 두 장에 나눠 쓰지 않는다. 재료가 모자라면 장을 늘리지 말고 한 장을 깊게 한다.',
+].join('\n');
+
+export const WEAVE_CHAPTER = [
+  '[재료는 인터뷰 대화다 — 쓰기 규칙]',
+  '- Q는 인터뷰어의 질문이다. 질문 문장이나 "질문", "인터뷰"라는 말을 본문에 쓰지 않는다.',
+  '- A의 문장을 그대로 옮기거나 순서대로 이어 붙이지 않는다. 이 장의 요약이 가리키는 A번호 재료만 골라, 한 장면 안에서 다시 짓는다(장소·동작·사물·그때 오간 말).',
+  '- 그 사람의 말버릇·호칭·고유명사는 그대로 살린다. 그것이 이 책의 목소리다.',
+  '- 장의 끝은 요약이나 정리가 아니라, 다음 장으로 넘어가는 장면이나 한 문장에서 멈춘다.',
+].join('\n');
+
+/** 인터뷰 대화를 Q1/A1 번호를 붙인 재료로 만든다. */
+export const talkTranscript = (rows: { question: string; answer: string }[], oneLiner = '') =>
+  [
+    oneLiner.trim() ? `처음 적은 한 줄: ${oneLiner.trim()}` : '',
+    ...rows.filter((r) => r.answer.trim()).map((r, i) => `Q${i + 1}. ${r.question.trim()}\nA${i + 1}. ${r.answer.trim()}`),
+  ].filter(Boolean).join('\n\n');
+
 export type BookPlan = { title: string; subtitle: string; logline: string; chapters: { title: string; summary: string }[] };
 
 // ---------------------------------------------------------------- 이어 쓰기
@@ -1276,7 +1302,7 @@ export function parsePlan(raw: string, count = 4, unit = '장'): BookPlan | null
         .replace(/^\s*\d+\s*(장|편|파트|\.|\)|:)\s*/, '')
         .replace(/^[\s.·\-–—:)\]]+/, '')
         .trim().slice(0, 30) || `${i + 1}${unit}`,
-      summary: String(c.summary ?? '').trim().slice(0, 80),
+      summary: String(c.summary ?? '').trim().slice(0, 120),
     }));
     // 설계도가 조금 모자라도 받는다(모자란 장은 부르는 쪽이 규칙 기반 제목으로 채운다).
     if (chapters.length < Math.min(count, 2)) return null;

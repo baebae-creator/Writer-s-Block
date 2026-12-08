@@ -151,10 +151,12 @@ export const oneShotBook = (
     batchSize?: number;
     outline?: BookOutline;
     bookMeta?: BookMeta;
+    source?: 'talk'; // 관심법 인터뷰 대화를 재료로 엮을 때(서버가 대화 전체를 읽어 장면으로 다시 짓는다)
   } = {},
 ) =>
   call<OneShotResult>({
     mode: 'one_shot',
+    source: options.source,
     book_id: bookId,
     text,
     genre,
@@ -327,7 +329,7 @@ export const writeNewBook = (
   bookId: string,
   text: string,
   genre: string,
-  options: { count: number; stylePrompt?: string; onProgress?: (p: WriteProgress) => void },
+  options: { count: number; stylePrompt?: string; source?: 'talk'; onProgress?: (p: WriteProgress) => void },
 ) =>
   runBatches(
     options.count,
@@ -335,6 +337,7 @@ export const writeNewBook = (
       oneShotBook(bookId, text, genre, {
         chapterCount: options.count,
         stylePrompt: options.stylePrompt,
+        source: options.source,
         startChapter: start ?? 1,
         batchSize: BATCH,
         outline,

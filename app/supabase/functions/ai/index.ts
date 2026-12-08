@@ -20,7 +20,7 @@ import { stagesFor, type Question } from './interviewBank.ts';
 import {
   aiChapterSystem, aiChapterUser, aiContinueChapterSystem, aiContinueChapterUser,
   aiContinuePlanSystem, aiContinuePlanUser, aiPlanSystem, aiPlanUser,
-  aiToneSystem, aiToneUser, aiReviseSystem, aiReviseUser, clicheHits, CRAFT,
+  aiToneSystem, aiToneUser, aiReviseSystem, aiReviseUser, clicheHits, CRAFT, talkTranscript, WEAVE_CHAPTER, WEAVE_PLAN,
   cleanChapter, composeDraft, genreLabel, outlineFromText, parsePlan, type Draft,
 } from './oneShot.ts';
 
@@ -44,6 +44,8 @@ type Body = {
   context?: string;
   // 관심법 인터뷰(talk): 방금 받은 질문과 독자의 답장
   question?: string; question_id?: string; answer?: string; more?: boolean;
+  // 'talk': 관심법 인터뷰 대화 전체를 재료로 엮는다(서버가 DB에서 대화를 다시 읽는다)
+  source?: string;
 };
 const MODES: Mode[] = ['interview', 'talk', 'material', 'coach', 'continue', 'polish', 'one_shot', 'continue_book', 'plan_toc', 'write_chapter',
   'letter', 'revise', 'para_polish', 'para_expand', 'para_rewrite', 'para_continue'];
@@ -1043,7 +1045,7 @@ async function refreshSheet(
 }
 
 // 새 작품의 설계도(제목·부제·한 줄 소개·장 제목). 실패하면 null.
-async function planNew(genre: string, count: number, text: string, stylePrompt: string, feedback = '', sheet = '') {
+async function planNew(genre: string, count: number, text: string, stylePrompt: string, feedback = '', sheet = '', weave = false) {
   const unit = unitOf(genre);
   // 장이 많으면 JSON이 길어져 중간에 잘리곤 했다(잘리면 읽지 못해 규칙 기반 목차로 떨어졌다). 넉넉히 준다.
   const maxTokens = Math.min(8000, 1200 + count * 160);
@@ -1053,9 +1055,10 @@ async function planNew(genre: string, count: number, text: string, stylePrompt: 
       sheet,
       feedback.trim() ? `저자의 요청(이번에는 이 점을 반드시 반영한다): ${feedback.trim()}` : '',
     ].filter(Boolean).join('\n\n');
+    // 인터뷰로 엮을 때는 '이야기의 중심과 흐름'을 찾는 설계가 원고 품질을 좌우한다 — 글맛 모델(Pro)로 짠다.
     const r = await callLLM(
-      'cheap',
-      `너는 경험서재의 기획 편집자다.\n${aiPlanSystem(count, genre)}`,
+      weave ? 'pro' : 'cheap',
+      `너는 경험서재의 기획 편집자다.\n${aiPlanSystem(count, genre)}${weave ? `\n\n${WEAVE_PLAN}` : ''}`,
       user,
       maxTokens,
       true,
@@ -1108,6 +1111,7 @@ async function writeChapters(
     allowTemplateFill: boolean;
     pro?: boolean;
     sheet?: string;
+    weave?: boolean; // 인터뷰 대화가 재료(답을 이어 붙이지 않고 장면으로 다시 짓는다)
   },
 ): Promise<{ prepared: Prepared[]; model: string; notice?: string }> {
   const { genre } = args;
@@ -1137,7 +1141,7 @@ async function writeChapters(
           tone: args.tone, tail: args.tail, existingTitles: args.existingTitles,
           items: args.items, no, direction: args.direction, style: args.stylePrompt,
         });
-    return [base, args.sheet ?? '', extra].filter(Boolean).join('\n\n');
+    return [base, args.sheet ?? '', args.weave ? WEAVE_CHAPTER : '', extra].filter(Boolean).join('\n\n');
   };
 
   const tier = args.pro ? 'pro' : 'premium';
@@ -1289,7 +1293,10 @@ async function batchPayload(
 
 // 새 작품: 설계도 → 고른 장수만큼 장 쓰기(한 요청에 batch_size장).
 async function oneShot(db: SupabaseClient, userId: string, book: Book, style: Style, body: Body) {
-  const text = (body.text ?? '').trim() || book.one_liner.trim();
+  const weave = body.source === 'talk';
+  // 인터뷰로 엮기: 앱이 보낸 글 대신 저장된 대화 전체(질문+답)를 번호 붙여 재료로 쓴다(앱을 껐다 켜도 빠짐없이).
+  const thread = weave ? await threadOf(db, book.id) : [];
+  const text = (weave && thread.length ? talkTranscript(thread, book.one_liner) : (body.text ?? '').trim()) || book.one_liner.trim();
   if (text.length < 5) return { error: '만들 내용을 다섯 자 이상 적어 주세요.' };
   const genre = body.genre ?? book.genre;
   const total = chapterCount(body.chapter_count);
@@ -1338,7 +1345,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
     };
   } else {
     if (!sent || sent.length < total) {
-      const planned = await planNew(genre, total, text, stylePrompt, '', sheet);
+      const planned = await planNew(genre, total, text, stylePrompt, '', sheet, weave);
       if (planned) {
         const p = planned.plan;
         meta = {
@@ -1382,6 +1389,7 @@ async function oneShot(db: SupabaseClient, userId: string, book: Book, style: St
       allowTemplateFill: !AI_ON && startNo === 1 && total <= 6,
       pro,
       sheet,
+      weave,
     });
     prepared = wrote.prepared;
     if (wrote.model !== 'rule-based') model = wrote.model;

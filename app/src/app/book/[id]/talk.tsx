@@ -104,16 +104,19 @@ export default function Talk() {
     }
   };
 
-  // 모은 답을 그대로 재료로 첫 원고를 엮는다(새 작품과 같은 방식, 장수는 글 길이에 맞춰 3~5).
+  // 대화 전체를 재료로 원고를 엮는다. 답을 이어 붙이지 않는다: 서버가 질문·답을 함께 읽고
+  // 이 이야기의 중심과 흐름을 먼저 설계한 뒤, 장마다 장면 하나로 다시 짓는다(source: 'talk').
+  // 장수는 모은 말의 양으로 정한다(3~5).
   const weave = async () => {
     if (!book || writing) return;
-    const text = history.map((h) => h.answer).join('\n');
-    const count = autoCount(book.genre, text);
+    const text = history.map((h) => `Q. ${h.question}\nA. ${h.answer}`).join('\n\n');
+    const count = autoCount(book.genre, history.map((h) => h.answer).join('\n'));
     setWriting({ done: 0, total: count });
     setError(null);
     try {
       const result = await writeNewBook(bookId, text, book.genre, {
         count,
+        source: 'talk',
         onProgress: (p) => setWriting({ done: p.written, total: count }),
       });
       if (!result.chapters.length) throw new Error(result.notice ?? '지금은 원고를 쓰지 못했어요.');
