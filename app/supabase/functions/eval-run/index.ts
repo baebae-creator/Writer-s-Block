@@ -42,7 +42,7 @@ async function gemini(system: string, user: string): Promise<string> {
     } else if (![429, 500, 502, 503, 504].includes(res.status)) {
       throw new Error(`gemini ${res.status}: ${(await res.text()).slice(0, 200)}`);
     }
-    await new Promise((r) => setTimeout(r, 1500 + attempt * 2000));
+    await new Promise((r) => setTimeout(r, 6000 + attempt * 8000));
   }
   throw new Error('gemini: 빈 응답');
 }
@@ -66,7 +66,10 @@ async function runAll(run: string, variants: string[], ids: string[] | null) {
   if (ids?.length) q = q.in('id', ids);
   const { data: cases, error } = await q;
   if (error) throw error;
-  const jobs = (cases as Case[]).flatMap((c) => variants.map((v) => ({ c, v })));
+  // 이미 쓴 칸은 건너뛴다(무료 등급 속도 제한으로 빠진 칸만 다시 채울 수 있게).
+  const { data: done } = await db.from('eval_outputs').select('case_id,variant').eq('run', run).not('output', 'is', null);
+  const have = new Set((done ?? []).map((d: { case_id: string; variant: string }) => `${d.case_id}:${d.variant}`));
+  const jobs = (cases as Case[]).flatMap((c) => variants.map((v) => ({ c, v }))).filter((j) => !have.has(`${j.c.id}:${j.v}`));
   let cursor = 0;
   const worker = async () => {
     while (cursor < jobs.length) {
@@ -79,13 +82,15 @@ async function runAll(run: string, variants: string[], ids: string[] | null) {
       } catch (e) {
         err = String(e).slice(0, 300);
       }
+      await new Promise((r) => setTimeout(r, 4000));
       await db.from('eval_outputs').upsert(
         { run, variant: v, case_id: c.id, output, model: MODEL, error: err },
         { onConflict: 'run,variant,case_id' },
       );
     }
   };
-  await Promise.all([worker(), worker(), worker()]);
+  // 무료 등급은 분당 호출 수가 적다: 하나씩, 사이사이 쉬며 쓴다.
+  await worker();
 }
 
 Deno.serve(async (req) => {
