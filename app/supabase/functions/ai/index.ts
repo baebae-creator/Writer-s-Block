@@ -253,10 +253,10 @@ export class SafetyBlockError extends Error {
   }
 }
 
-async function callGemini(model: string, system: string, user: string, maxTokens: number, jsonOut: boolean): Promise<string | null> {
+async function callGemini(model: string, system: string, user: string, maxTokens: number, jsonOut: boolean, tries = 3): Promise<string | null> {
   if (!GEMINI_KEY) return null;
   // 무료 등급은 짧은 사이에 여러 번 부르면 429·503을 돌려준다. 잠깐 쉬었다 다시 부른다.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_KEY}`,
       {
@@ -277,7 +277,9 @@ async function callGemini(model: string, system: string, user: string, maxTokens
     if (!res.ok) {
       const body = await res.text();
       console.error('gemini error', res.status, body.slice(0, 300));
-      if ([429, 500, 502, 503, 504].includes(res.status) && attempt < 2) {
+      // 'quota'(요금제 한도 없음)는 기다려도 풀리지 않는다 — 바로 포기해 대체 모델로 넘긴다.
+      if (res.status === 429 && body.includes('check your plan')) return null;
+      if ([429, 500, 502, 503, 504].includes(res.status) && attempt < tries - 1) {
         await new Promise((r) => setTimeout(r, 1200 + attempt * 1500));
         continue;
       }
@@ -293,7 +295,7 @@ async function callGemini(model: string, system: string, user: string, maxTokens
       const blocked = !!blockReason || (!!finish && ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(finish));
       if (blocked) throw new SafetyBlockError(blockReason ?? finish);
       // 토큰 한도로 잘린 경우 등 — 한 번 더 시도해 본다.
-      if (attempt < 2) {
+      if (attempt < tries - 1) {
         await new Promise((r) => setTimeout(r, 800));
         continue;
       }
@@ -315,7 +317,7 @@ async function callLLM(
   }
   if (GEMINI_KEY && tier === 'pro') {
     // Pro는 생각(thinking)에도 토큰을 쓴다. 본문이 잘리지 않게 넉넉히 주고, 실패하면 가벼운 모델로 한 번 더.
-    const text = await callGemini(GEMINI_PRO, system, user, maxTokens + 6000, jsonOut);
+    const text = await callGemini(GEMINI_PRO, system, user, maxTokens + 6000, jsonOut, 2);
     if (text) return { text, model: GEMINI_PRO };
     console.error('pro model failed, falling back', GEMINI_PRO);
   }
