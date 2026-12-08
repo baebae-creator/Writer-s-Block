@@ -57,6 +57,8 @@ const GEMINI_PRO = Deno.env.get('AI_GEMINI_PRO_MODEL') ?? 'gemini-pro-latest';
 const DAILY_LIMIT = Number(Deno.env.get('AI_DAILY_LIMIT') ?? '60');
 const ANTHROPIC_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 const GEMINI_KEY = Deno.env.get('GEMINI_API_KEY');
+// 글맛 모델: Claude 키가 있으면 Claude Sonnet, 없으면 Gemini Pro. 한도(proAllowed)는 이 모델 사용량으로 센다.
+const PRO_MODEL = ANTHROPIC_KEY ? PREMIUM : GEMINI_PRO;
 // 쓸 수 있는 AI가 하나라도 있으면 on. 없으면 규칙 기반으로만 동작한다.
 const AI_ON = !!(ANTHROPIC_KEY || GEMINI_KEY);
 
@@ -216,7 +218,7 @@ async function underLimit(db: SupabaseClient, userId: string): Promise<boolean> 
 //   ai_premium_monthly_chapters(기본 30) · ai_premium_monthly_paragraphs(기본 100): 한 사람의 한 달 Pro 사용량
 // 한도를 넘거나 대상이 아니면 가벼운 모델로 쓴다(글쓰기는 멈추지 않는다).
 async function proAllowed(db: SupabaseClient, userId: string, kind: 'chapter' | 'paragraph', need = 1): Promise<boolean> {
-  if (!GEMINI_KEY || ANTHROPIC_KEY) return false;
+  if (!ANTHROPIC_KEY && !GEMINI_KEY) return false;
   const { data: rows } = await db.from('app_settings').select('key,value')
     .in('key', ['ai_premium_mode', 'ai_premium_monthly_chapters', 'ai_premium_monthly_paragraphs']);
   const get = (k: string) => (rows ?? []).find((r: { key: string }) => r.key === k)?.value;
@@ -231,7 +233,7 @@ async function proAllowed(db: SupabaseClient, userId: string, kind: 'chapter' | 
   start.setUTCDate(1);
   start.setUTCHours(0, 0, 0, 0);
   const { count } = await db.from('ai_generations').select('id', { count: 'exact', head: true })
-    .eq('user_id', userId).eq('model', GEMINI_PRO).gte('created_at', start.toISOString())
+    .eq('user_id', userId).eq('model', PRO_MODEL).gte('created_at', start.toISOString())
     .in('mode', kind === 'chapter' ? ['draft'] : ['polish', 'continue']);
   return (count ?? 0) + need <= cap;
 }
@@ -329,9 +331,14 @@ async function callLLM(
   tier: 'cheap' | 'premium' | 'pro', system: string, user: string, maxTokens: number, jsonOut = false,
 ): Promise<{ text: string; model: string } | null> {
   if (ANTHROPIC_KEY) {
-    const model = tier === 'cheap' ? CHEAP : PREMIUM;
-    const text = await callModel(model, system, user, maxTokens);
-    return text ? { text, model } : null;
+    // Claude: 글맛 모델(Sonnet)은 한도 안의 'pro'에만 쓴다. 나머지(설계·질문·한도 밖)는 Haiku.
+    if (tier === 'pro') {
+      const text = await callModel(PREMIUM, system, user, maxTokens + 4000);
+      if (text) return { text, model: PREMIUM };
+      console.error('pro model failed, falling back', PREMIUM);
+    }
+    const text = await callModel(CHEAP, system, user, maxTokens);
+    return text ? { text, model: CHEAP } : null;
   }
   if (GEMINI_KEY && tier === 'pro') {
     // Pro는 생각(thinking)에도 토큰을 쓴다. 본문이 잘리지 않게 넉넉히 주고, 실패하면 가벼운 모델로 한 번 더.
@@ -658,6 +665,8 @@ async function writeLetter(db: SupabaseClient, userId: string, book: Book, style
   let model = 'rule-based';
   let notice: string | undefined;
   const minChars = short ? 280 : 520;
+  // 편지 한 통은 장 하나로 센다(글맛 모델 한도 안이면 Pro/Sonnet).
+  const letterTier = (await proAllowed(db, userId, 'chapter')) ? 'pro' : 'premium';
   for (let attempt = 0; attempt < 3; attempt++) {
     const hints: string[] = [];
     if (content) {
@@ -669,7 +678,7 @@ async function writeLetter(db: SupabaseClient, userId: string, book: Book, style
       if (hits.length) hints.push(`금지 표현이 있었다: ${hits.join(', ')}. 그 표현을 지우고 장면·행동으로 바꾼다.`);
       if (!hints.length) break;
     }
-    const result = await callLLM('premium', system, user + (hints.length ? `\n\n${hints.join('\n')}` : ''), short ? 1400 : 2000);
+    const result = await callLLM(letterTier, system, user + (hints.length ? `\n\n${hints.join('\n')}` : ''), short ? 1400 : 2000);
     if (!result) break;
     const cleaned = cleanLetter(result.text);
     if (cleaned.length > content.length) {
@@ -1166,7 +1175,7 @@ async function writeChapters(
   if (!isLyrics) {
     const own = clicheHits(args.sourceText);
     await mapLimit(second, 2, async (r, i) => {
-      if (!r || r.model === GEMINI_PRO || clicheHits(r.content) - own < 2) return;
+      if (!r || r.model === PRO_MODEL || clicheHits(r.content) - own < 2) return;
       const v = await callLLM('premium', aiReviseSystem(genre), aiReviseUser({ genre, source: args.sourceText || args.tail, draft: r.content }), maxTokens);
       if (!v) return;
       const revised = cleanChapter(v.text, genre);
@@ -1735,7 +1744,8 @@ async function revisePart(db: SupabaseClient, userId: string, book: Book, style:
   ].join('\n\n');
 
   const maxTokens = Math.min(4000, 900 + Math.ceil(text.length / 2));
-  const result = await callLLM('premium', system, user, maxTokens);
+  const reviseTier = (await proAllowed(db, userId, 'paragraph')) ? 'pro' : 'premium';
+  const result = await callLLM(reviseTier, system, user, maxTokens);
   if (!result) return { output: text, generation_id: null, model: 'rule-based', notice: '지금은 AI를 쓸 수 없어 본문을 그대로 두었어요.' };
   const output = result.text.replace(/^```[a-z]*\n?|\n?```$/g, '').replace(/^["'“”]+|["'“”]+$/g, '').trim();
   if (!output) return { output: text, generation_id: null, model: result.model, notice: '수정본을 받지 못했어요. 다시 시도해 주세요.' };
