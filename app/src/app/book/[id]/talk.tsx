@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useKeyboardOpen } from '../../../lib/useKeyboardOpen';
 import { ErrorText } from '../../../components/ui';
 import { talkStep, writeNewBook, type TalkStep } from '../../../lib/ai';
 import { autoCount } from '../../../lib/lengths';
@@ -127,8 +128,10 @@ export default function Talk() {
   const isLetter = book?.genre === 'letter';
   const progress = step?.progress;
 
+  // 키보드가 뜨면 내비게이션 바 여백을 빼서 입력창이 키보드에 딱 붙게 한다.
+  const keyboardOpen = useKeyboardOpen();
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={keyboardOpen ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
       <View
         style={{
           flexDirection: 'row',

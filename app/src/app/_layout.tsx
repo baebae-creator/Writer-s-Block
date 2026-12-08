@@ -106,9 +106,9 @@ function RootStack() {
         <Stack.Screen name="book/[id]/index" options={{ headerShown: false }} />
         <Stack.Screen name="book/[id]/toc" options={{ title: '목차 짜기' }} />
         <Stack.Screen name="onboarding" options={{ headerShown: false }} />
-        <Stack.Screen name="book/[id]/talk" options={{ title: '관심법 인터뷰' }} />
-        <Stack.Screen name="book/[id]/letter" options={{ title: '편지 쓰기' }} />
-        <Stack.Screen name="book/[id]/sheet" options={{ title: '설정 시트' }} />
+        <Stack.Screen name="book/[id]/talk" options={{ headerShown: false, title: '관심법 인터뷰' }} />
+        <Stack.Screen name="book/[id]/letter" options={{ headerShown: false, title: '편지 쓰기' }} />
+        <Stack.Screen name="book/[id]/sheet" options={{ headerShown: false, title: '설정 시트' }} />
         <Stack.Screen name="book/[id]/style" options={{ title: '문체 정하기' }} />
         <Stack.Screen name="book/[id]/interview" options={{ title: '인터뷰' }} />
         <Stack.Screen name="book/[id]/materials" options={{ title: '소재 카드' }} />

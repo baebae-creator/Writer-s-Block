@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useKeyboardOpen } from '../../../lib/useKeyboardOpen';
 import RevisionSheet, { QUICK_REVISIONS } from '../../../components/RevisionSheet';
 import { ErrorText } from '../../../components/ui';
 import { writeLetter, type LetterResult } from '../../../lib/ai';
@@ -39,6 +40,8 @@ const STEPS: { key: Step; label: string }[] = [
 // 편지 전용 흐름 — 목차도 장도 없다. 받는 사람을 정하고, 둘만 아는 것과 못 했던 말을 모아,
 // 한 통의 편지로 완성한다. 상투적인 AI 문구는 서버가 금지 목록으로 걸러 낸다.
 export default function Letter() {
+  // 키보드가 뜨면 내비게이션 바 여백을 빼서 입력창이 키보드에 딱 붙게 한다.
+  const keyboardOpen = useKeyboardOpen();
   const { id, step: initialStep } = useLocalSearchParams<{ id: string; step?: string }>();
   const bookId = String(id);
   const [book, setBook] = useState<Book | null>(null);
@@ -181,7 +184,7 @@ export default function Letter() {
   const stepIndex = STEPS.findIndex((s) => s.key === step);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={keyboardOpen ? ['top', 'left', 'right'] : ['top', 'left', 'right', 'bottom']}>
       <View
         style={{
           flexDirection: 'row',

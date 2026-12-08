@@ -94,7 +94,7 @@ export default function Sheet() {
   const threads = sheet.threads ?? [];
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.paper }} edges={['top', 'left', 'right', 'bottom']}>
       <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.md, paddingVertical: space.sm, borderBottomWidth: 1, borderColor: colors.line }}>
         <Pressable accessibilityRole="button" accessibilityLabel="뒤로" onPress={() => router.back()} style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }}>
           <Text style={{ fontSize: 22, color: colors.ink }}>‹</Text>
